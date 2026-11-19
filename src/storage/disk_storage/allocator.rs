@@ -4,7 +4,6 @@ use crate::core::db_error::DbError;
 use crate::storage::disk_storage::allocator_type::allocation::AllocationType;
 use crate::storage::disk_storage::builder_allocation_type::AllocatorStrategy;
 use crate::storage::disk_storage::disk_edge::DiskEdge;
-use crate::storage::disk_storage::disk_node::DiskNode;
 use crate::storage::disk_storage::{file_manager::FileManager};
 use crate::storage::disk_storage::{super_block::SuperBlock};
 use crate::storage::disk_storage::wal::{WalTransaction, FileId};
@@ -14,14 +13,14 @@ const MIN_SIZE: u32 = 7;
 
 
 /// The main allocator struct responsible for managing disk space.
-/// 
+///
 /// # Invariants
 /// This allocator is highly optimized under the strict assumption that it only handles
 /// sizes that are **exact powers of 2 starting at 128 bytes** (i.e., `128 * 2^n`).
-/// 
+///
 /// By doubling sizes (128, 256, 512, ...), the allocator guarantees that:
 /// 1. Buckets 0-5 only ever contain blocks of exactly one size (128, 256, 512, etc.).
-/// 2. It can safely pop the first element of bucket 0-5 without needing to verify 
+/// 2. It can safely pop the first element of bucket 0-5 without needing to verify
 ///    the block is large enough (because it strictly will be).
 /// 3. Memory underflow/corruption is avoided because non-power-of-2 blocks are never created.
 pub struct AllocatedStruct<'a>
@@ -33,7 +32,7 @@ pub struct AllocatedStruct<'a>
     // This represents the min_size of a block in 2^min_size
     pub(crate) min_size: AtomicU32,
     pub(crate) number_link_list: AtomicU32,
-} 
+}
 
 // #TODO Merge allocations
 // #TODO make sure the dealocations for weight works
@@ -75,15 +74,15 @@ impl<'a> AllocatedStruct<'a>
     }
 
     /// Determines the appropriate bucket index for a given allocation size.
-    /// 
+    ///
     /// # Arguments
     /// * `size` - The allocation size to find a bucket for. It must be an exact power of 2 starting at 128.
     ///
     /// # Design Constraints
-    /// This allocator makes a strict assumption that sizes passed to it are exactly 
+    /// This allocator makes a strict assumption that sizes passed to it are exactly
     /// powers of 2, starting from 128 bytes (128, 256, 512, 1024, 2048, 4096, 8192+).
     /// This perfectly aligns with how `disk_edge` blocks double in size.
-    /// 
+    ///
     /// Because of this invariant, `find_index` maps these exact sizes perfectly to buckets:
     /// - 128 bytes -> Bucket 0
     /// - 256 bytes -> Bucket 1
@@ -98,7 +97,7 @@ impl<'a> AllocatedStruct<'a>
     pub fn find_index(&self, size: &u64) -> u64{
 
         if *size < 64 {return 0;}
-        
+
         let aux = *size >> self.min_size.load(Ordering::Relaxed);
         let index = u64::BITS as u64 - 1 - aux.leading_zeros() as u64;
 
@@ -122,7 +121,7 @@ impl<'a> AllocatedStruct<'a>
         let mut padding = 0;
         while cap_div != 0 {
             let index = cap_div.trailing_zeros() as u64;
-            let header_index = index.min((NUMBER_OF_LINKED_LIST - 1) as u64);
+            let header_index = index.min(self.get_number_link_list() - 1);
 
             let next_offset = self.allocator_strategy.get_ith_header_list(header_index);
 
@@ -224,12 +223,13 @@ impl<'a> AllocatedStruct<'a>
     fn insert_free_space(&mut self, new_cap: u64, new_offset: u64, cur_disk_edge: &DiskEdge) -> Result<(), DbError> {
 
         if new_cap & (new_cap-1) == 0{
-            let new_disk_edge: DiskEdge = DiskEdge::new(cur_disk_edge.weight_offset, new_cap, cur_disk_edge.node);
-
-            self.write_disk_edges(&new_offset, &(new_offset + new_cap), &new_disk_edge)?;
             let new_index = self.find_index(&new_cap);
 
+            let next = self.allocator_strategy.get_ith_header_list(new_index);
             self.allocator_strategy.set_ith_header_list(new_index, new_offset);
+            let new_disk_edge: DiskEdge = DiskEdge::new(next, new_cap, cur_disk_edge.node);
+
+            self.write_disk_edges(&new_offset, &(new_offset + new_cap), &new_disk_edge)?;
         }else{
             self.split_capacity_into_power_of_2s(new_offset, new_cap)?;
         }
@@ -254,7 +254,7 @@ impl<'a> AllocatedStruct<'a>
             prev_offset = offset;
             offset = disk_edge.weight_offset;
         }
-    
+
         Ok(offset)
     }
 
@@ -292,7 +292,7 @@ impl<'a> AllocatedStruct<'a>
     /// * `size` - The minimum number of bytes needed for the allocation.
     ///
     /// # Safety & Assumptions
-    /// Expects `size` to be exactly a power of 2 >= 128. If `size` is an exact power of 2, 
+    /// Expects `size` to be exactly a power of 2 >= 128. If `size` is an exact power of 2,
     /// the block popped from buckets 0-5 is guaranteed to exactly match the requested size.
     pub fn allocate_structure(&mut self, size: u64) -> Result<u64, DbError>{
 
@@ -314,20 +314,21 @@ impl<'a> AllocatedStruct<'a>
     }
 
     /// Deallocates a `DiskNode` back into the allocator's free list.
-    /// 
+    ///
     /// # Arguments
     /// * `disk_node` - The node representing the memory block to return to the allocator.
     ///
     /// # Assumptions
-    /// The `capacity` of the deallocated `DiskNode` MUST be exactly a power of 2 >= 128 
-    /// (128, 256, 512, etc.). This ensures it lands in the perfectly sized bucket 
+    /// The `capacity` of the deallocated `DiskNode` MUST be exactly a power of 2 >= 128
+    /// (128, 256, 512, etc.). This ensures it lands in the perfectly sized bucket
     /// expected by `allocate_structure`.
     ///
     /// # Panics
     /// Panics if the `file_id` is not `Structure` or `Reverse`.
-    pub fn deallocator(&mut self, disk_node: &DiskNode) -> Result<(), DbError>{
+    pub fn deallocator(&mut self, deallocate: &Deallocate) -> Result<(), DbError>{
         // We need to use list_edges_offset or list_reverse_edges_offset based on FileId!
-        let (offset, capacity) = get_disk_node_information(disk_node, &self.file_id);
+        let offset = deallocate.offset;
+        let capacity = deallocate.capacity;
         // Prevent panics if offset is MAX (node wasn't allocated)
         if offset == u64::MAX { return Ok(()); }
 
@@ -344,20 +345,26 @@ impl<'a> AllocatedStruct<'a>
     }
 }
 
-fn get_disk_node_information(disk_node: &DiskNode, file_id: &FileId) -> (u64, u64){
-    match file_id {
-            FileId::Structure => (disk_node.get_edge_offset(), disk_node.get_capacity()),
-            FileId::Reverse => (disk_node.list_reverse_edges_offset, disk_node.reverse_capacity),
-            _ => panic!("AllocatedStruct only supports Structure and Reverse files"),
-        }
+pub struct Deallocate{
+    offset: u64,
+    capacity: u64,
+}
 
+impl Deallocate{
+    pub fn new(offset: u64, capacity: u64) -> Self{
+        Self{
+            capacity,
+            offset,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::storage::disk_storage::disk_edge::DiskEdge;
-    use crate::storage::disk_storage::file_manager::FileManager;
+    use crate::storage::disk_storage::disk_node::DiskNode;
+use crate::storage::disk_storage::file_manager::FileManager;
     use crate::storage::disk_storage::super_block::SuperBlock;
     use std::sync::atomic::Ordering;
 
@@ -734,13 +741,13 @@ mod tests {
     // ─────────────────────────────────────────────────────────────────────
     // Implicit Invariant Tests (Doubling Sizes)
     // ─────────────────────────────────────────────────────────────────────
-
     #[test]
     fn test_strict_doubling_invariant() {
+
         let (mut fm, mut sb, _tmp) = setup();
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
-        // We simulate the database behavior where sizes strictly double: 
+        // We simulate the database behavior where sizes strictly double:
         // 128, 256, 512, 1024, 2048, 4096
         let sizes = [128, 256, 512, 1024, 2048, 4096];
         let mut nodes = Vec::new();
@@ -757,7 +764,8 @@ mod tests {
 
         // 2. Deallocate them in reverse order
         for node in nodes.iter().rev() {
-            alloc.deallocator(node);
+            let deallocate = Deallocate::new(node.list_edges_offset, node.capacity);
+            alloc.deallocator(&deallocate);
         }
 
         // 3. Re-allocate the same sizes. They should exactly hit the heads of buckets 0-5
@@ -772,4 +780,3 @@ mod tests {
         }
     }
 }
-

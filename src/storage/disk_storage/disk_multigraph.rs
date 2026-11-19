@@ -1,5 +1,6 @@
 use crate::dictionary::dictionary_strategy::DictionaryStrategy;
 use crate::dictionary::disk_dictionary::DiskDictionary;
+use crate::storage::disk_storage::allocator::Deallocate;
 use crate::storage::disk_storage::from_disk_bytes::AsDiskBytes;
 use crate::storage::disk_storage::super_block::SuperBlockRaw;
 use std::collections::HashMap;
@@ -137,7 +138,9 @@ fn resizing_disk_node(file_manager: &mut FileManager, super_block: &mut SuperBlo
         let mut old_node = *disk_node;
         old_node.list_edges_offset = edge_offset;
         old_node.capacity /= 2;
-        alloc.deallocator(&old_node)?;
+
+        let deallocate = Deallocate::new(old_node.list_edges_offset, old_node.capacity);
+        alloc.deallocator(&deallocate)?;
     }
     disk_node.list_edges_offset = free_offset;
 
@@ -179,7 +182,9 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
         let mut old_node = *disk_node;
         old_node.list_reverse_edges_offset = old_offset;
         old_node.reverse_capacity /= 2;
-        alloc.deallocator(&old_node)?;
+
+        let deallocate = Deallocate::new(old_node.list_reverse_edges_offset, old_node.reverse_capacity);
+        alloc.deallocator(&deallocate)?;
     }
     disk_node.list_reverse_edges_offset = free_offset;
     Ok(())
@@ -588,7 +593,9 @@ where
             super_block.sub_edge_counter(disk_node.number_of_edges);
             {
                 let mut alloc = AllocatedStruct::new(&mut self.file_manager_edge_structure, &mut super_block, tx.as_deref_mut(), FileId::Structure);
-                alloc.deallocator(disk_node)?;
+
+                let deallocate = Deallocate::new(disk_node.list_edges_offset, disk_node.capacity);
+                alloc.deallocator(&deallocate)?;
             }
 
             disk_node.number_of_edges = 0;
@@ -609,7 +616,8 @@ where
 
             {
                 let mut alloc = AllocatedStruct::new(&mut self.file_manager_reverse_edge, &mut super_block, tx.as_deref_mut(), FileId::Reverse);
-                alloc.deallocator(disk_node)?;
+                    let deallocate = Deallocate::new(disk_node.list_reverse_edges_offset, disk_node.reverse_capacity);
+                alloc.deallocator(&deallocate)?;
             }
 
             disk_node.number_of_reverse_edges = 0;
