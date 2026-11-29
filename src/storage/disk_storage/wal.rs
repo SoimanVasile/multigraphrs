@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Write, Read, Seek};
+use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use crate::storage::disk_storage::file_manager::FileManager;
 use crate::core::db_error::DbError;
@@ -8,7 +10,7 @@ use crate::core::db_error::DbError;
 ///
 /// Each variant maps to one of the four memory-mapped data files
 /// that make up the on-disk graph storage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileId {
     Node = 0,
     Structure = 1,
@@ -40,7 +42,7 @@ impl FileId {
 #[derive(Debug, Clone)]
 pub enum WalRecord {
     /// Overwrite bytes at the given offset.
-    Write { file_id: FileId, offset: u64, bytes: Vec<u8> },
+    Write { file_id: FileId, offset: u64, start_bytes: u64, len_bytes: u64 },
     /// Zero out the byte range `[offset, end)`.
     Zero { file_id: FileId, offset: u64, end: u64 },
     /// Copy the byte range `[src_start, src_end)` to `dest_start`.
@@ -49,6 +51,7 @@ pub enum WalRecord {
     /// so replay can skip the resize if the file is already large enough.
     IncreaseFileSize { file_id: FileId, size: u64 },
 }
+
 
 impl WalRecord {
     /// Returns the [`FileId`] this record targets.
@@ -62,13 +65,32 @@ impl WalRecord {
     }
 }
 
+
+pub enum DEADBEEF{
+    DifferentLengths,
+}
+// Struct to keep the information of the bytes written inside the wal transaction
+#[derive(Debug, Clone, Copy)]
+struct MapInfo{
+    pub end: u64,
+    pub arena_offset: u64,
+    pub arena_len: u64,
+}
+
+impl MapInfo{
+    pub fn new(end: u64, arena_offset: u64, arena_len: u64) -> Self{
+        Self {end, arena_offset, arena_len}
+    }
+}
 /// A group of [`WalRecord`]s that are committed atomically.
 ///
 /// The transaction is serialized with a checksum so that partially-written
 /// transactions (due to a crash) are detected and skipped during replay.
 #[derive(Debug)]
-pub struct WalTransaction {
+pub struct WalTransaction{
     pub records: Vec<WalRecord>,
+    pub map_writes: BTreeMap<(FileId, u64), MapInfo>,
+    pub arena_buf: Vec<u8>,
 }
 
 impl Default for WalTransaction {
@@ -77,19 +99,117 @@ impl Default for WalTransaction {
     }
 }
 
+const INIT_CAP_TRANSACTION: usize = 1<<10;
+const POISON_NUMBER: &[u8] = &0xdeadbeefdeadbeef_u64.to_be_bytes();
+
+fn poison_dst(dst: &mut[u8]){
+    let n = dst.len().min(8);
+    dst[..n].copy_from_slice(POISON_NUMBER);
+}
 impl WalTransaction {
     /// Creates a new, empty transaction.
     pub fn new() -> Self {
-        Self { records: Vec::new() }
+            Self { records: Vec::new(), arena_buf: Vec::with_capacity(INIT_CAP_TRANSACTION), map_writes: BTreeMap::new() }
     }
 
-    /// Appends a [`WalRecord::Write`] that overwrites `bytes` at `offset`.
+    /// Appends a [`WalRecord::Write`] that overwrites `bytes` at `offset` and inserts the write in
+    /// the btreemap to be able to read from the wal transaction
     pub fn write_bytes(&mut self, file_id: FileId, offset: u64, bytes: &[u8]) {
+        let start_offset = self.arena_buf.len() as u64;
+        let len_bytes = bytes.len() as u64;
+        self.arena_buf.extend_from_slice(bytes);
         self.records.push(WalRecord::Write {
             file_id,
             offset,
-            bytes: bytes.to_vec(),
+            start_bytes: start_offset,
+            len_bytes: bytes.len() as u64,
         });
+
+        self.insert_disjoint(file_id, offset, len_bytes, start_offset);
+    }
+
+    //#TODO I need to refactor this shit as the function is too big
+    fn insert_disjoint(&mut self, file_id: FileId, new_offset: u64, len: u64, arena_offset: u64){
+        if len == 0{ return; }
+
+        let new_end_offset = new_offset + len;
+        let left_range = (file_id, 0) .. (file_id, new_offset);
+        // The right tail would represent the rest of the block in the right
+        let mut right_tail = None;
+
+        if let Some((&(_, start_offset), meta)) = self.map_writes.range_mut(left_range).next_back(){
+            if meta.end > new_end_offset{
+                let delta = meta.end - new_end_offset;
+                let right_tail_arena_start = meta.arena_offset + meta.arena_len - delta;
+                let right_tail_arena_len = delta;
+                right_tail = Some(
+                    ((file_id, new_end_offset),
+                    MapInfo::new(meta.end, right_tail_arena_start, right_tail_arena_len)
+                ));
+                meta.end = new_offset;
+                meta.arena_len = new_offset - start_offset;
+            }
+        }
+
+        if let Some((key, meta)) = right_tail{
+            self.map_writes.insert(key, meta);
+        } else {
+            loop{
+                let inside_range = (file_id, new_offset) .. (file_id, new_end_offset);
+                let next_entry = self.map_writes.range(inside_range)
+                    .next()
+                    .map(|(&(_,start), &meta)| {
+                        (start, meta)
+                    });
+
+                match next_entry{
+                    Some((start, meta)) =>{
+                        self.map_writes.remove(&(file_id, start));
+                        if meta.end > new_end_offset{
+                            let delta = meta.end - new_end_offset;
+                            let right_tail_arena_len = delta;
+                            let right_tail_arena_offset = meta.arena_offset + meta.arena_len - delta;
+                            let map_info = MapInfo::new(meta.end, right_tail_arena_offset, right_tail_arena_len);
+                            right_tail = Some(
+                                ((file_id, new_end_offset), 
+                                 map_info)
+                            );
+                            break;
+                        }
+                    },
+                    None => break, 
+                }
+            }
+            if let Some((key, value)) = right_tail{
+                self.map_writes.insert(key, value);
+            }
+        }
+        
+        let key = (file_id, new_offset);
+        let map_info = MapInfo::new(new_end_offset, arena_offset, len);
+        self.map_writes.insert(key, map_info);
+    }
+
+
+    /// Reads the written bytes in the given range and uses the last arg as the dest so the function doesnt
+    /// allocate more memory and the caller has the abillity to use one vector for multiple calls
+    ///
+    /// ! The length of the commited will be the length of the bytes read
+    /// if the function has any errors, it will write 0xdeadbeefdeadbeef in the first 8 bytes
+    /// 
+    pub fn read_bytes(&self, file_id: FileId, commited: &[u8], offset: u64, dst: &mut[u8]) -> Result<(), DEADBEEF>{
+
+        let len = commited.len();
+        
+        if commited.len() != dst.len(){
+            poison_dst(dst);
+            return Err(DEADBEEF::DifferentLengths);
+        }
+        
+        dst[..len].copy_from_slice(commited);
+
+
+        Ok(())
     }
 
     /// Appends a [`WalRecord::Zero`] that zeroes the range `[offset, end)`.
