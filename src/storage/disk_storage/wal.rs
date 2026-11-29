@@ -138,14 +138,16 @@ impl WalTransaction {
         let mut right_tail = None;
 
         if let Some((&(_, start_offset), meta)) = self.map_writes.range_mut(left_range).next_back(){
-            if meta.end > new_end_offset{
-                let delta = meta.end - new_end_offset;
-                let right_tail_arena_start = meta.arena_offset + meta.arena_len - delta;
-                let right_tail_arena_len = delta;
-                right_tail = Some(
-                    ((file_id, new_end_offset),
-                    MapInfo::new(meta.end, right_tail_arena_start, right_tail_arena_len)
-                ));
+            if meta.end > new_offset{
+                if meta.end > new_end_offset{
+                    let delta = meta.end - new_end_offset;
+                    let right_tail_arena_start = meta.arena_offset + meta.arena_len - delta;
+                    let right_tail_arena_len = delta;
+                    right_tail = Some(
+                        ((file_id, new_end_offset),
+                        MapInfo::new(meta.end, right_tail_arena_start, right_tail_arena_len)
+                    ));
+                }
                 meta.end = new_offset;
                 meta.arena_len = new_offset - start_offset;
             }
