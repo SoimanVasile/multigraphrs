@@ -56,7 +56,10 @@ fn test_serialize_deserialize_roundtrip() {
 
     // Verify the first record
     match &txns[0].records[0] {
-        multigraphrs::storage::disk_storage::wal::WalRecord::Write { file_id, offset, bytes } => {
+        multigraphrs::storage::disk_storage::wal::WalRecord::Write { file_id, offset, start_bytes, len_bytes} => {
+            let arena_start = *start_bytes as usize;
+            let arena_end = arena_start + *len_bytes as usize;
+            let bytes = &tx.arena_buf[arena_start .. arena_end];
             assert_eq!(*file_id, FileId::Node);
             assert_eq!(*offset, 100);
             assert_eq!(bytes, &[10, 20, 30]);
@@ -318,7 +321,10 @@ fn test_rapid_fire_no_data_loss() {
     for (i, tx) in txns.iter().enumerate() {
         assert_eq!(tx.records.len(), 1);
         match &tx.records[0] {
-            multigraphrs::storage::disk_storage::wal::WalRecord::Write { offset, bytes, .. } => {
+            multigraphrs::storage::disk_storage::wal::WalRecord::Write { offset, start_bytes, len_bytes, .. } => {
+                let arena_start = *start_bytes as usize;
+                let arena_end = arena_start + *len_bytes as usize;
+                let bytes = &tx.arena_buf[arena_start .. arena_end];
                 assert_eq!(*offset, (i as u64) * 8);
                 let val = u64::from_le_bytes(bytes[..8].try_into().unwrap());
                 assert_eq!(val, i as u64);
