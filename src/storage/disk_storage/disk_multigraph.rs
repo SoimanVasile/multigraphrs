@@ -717,9 +717,9 @@ where
     /// # Panics
     /// Panics if a write, zero, or copy within operation goes out of bounds.
     pub fn apply_wal_transaction(&mut self, tx: &WalTransaction) -> Result<(), DbError>{
-        for record in &tx.records {
+        for record in &tx.records{
             match record {
-                WalRecord::Write { file_id, offset, bytes } => {
+                WalRecord::Write { file_id, offset, start_bytes, len_bytes} => {
                     let fm = match file_id {
                         FileId::Node => &mut self.file_manager_node,
                         FileId::Structure => &mut self.file_manager_edge_structure,
@@ -727,6 +727,9 @@ where
                         FileId::Data => &mut self.file_manager_weight_data,
                         _ => continue,
                     };
+                    let arena_start = *start_bytes as usize;
+                    let arena_end = arena_start + *len_bytes as usize;
+                    let bytes = &tx.arena_buf[arena_start .. arena_end];
                     fm.writing_bytes_to_mmap(*offset, *offset + bytes.len() as u64, bytes)?;
                 }
                 WalRecord::Zero { file_id, offset, end } => {

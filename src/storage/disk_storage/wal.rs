@@ -129,6 +129,8 @@ impl WalTransaction {
     }
 
     //#TODO I need to refactor this shit as the function is too big
+    // It inserts the bytes into the BTreeMap and if it happends that overlaps with existent bytes,
+    // it will split those and create disjoint ranges
     fn insert_disjoint(&mut self, file_id: FileId, new_offset: u64, len: u64, arena_offset: u64){
         if len == 0{ return; }
 
@@ -210,7 +212,22 @@ impl WalTransaction {
         
         dst[..len].copy_from_slice(commited);
 
+        while let Some((&(_, start_offet), meta)) = self.map_writes.range((file_id, 0) .. (file_id, offset))
+            .next_back(){
+            if meta.end < offset{
+                break;
+            }
 
+            let end = meta.end.min(offset + len as u64);
+            let start = start_offet.max(offset);
+            let delta_start = start - start_offet;
+            let delta_end = meta.end - end;
+
+            let arena_start = (meta.arena_offset + delta_start) as usize;
+            let arena_end = (meta.arena_offset + meta.arena_len - delta_end) as usize;
+
+            dst[start as usize .. end as usize].copy_from_slice(&self.arena_buf[arena_start .. arena_end]);
+        }
         Ok(())
     }
 
@@ -255,16 +272,18 @@ impl WalTransaction {
     pub fn serialize(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"WALT");
-        let mut payload = Vec::new();
+        buf.extend_from_slice(&(self.arena_buf.len()).to_le_bytes());
+        buf.extend_from_slice(&self.arena_buf);
+        let mut payload: Vec<u8> = Vec::new();
         payload.extend_from_slice(&(self.records.len() as u32).to_le_bytes());
         for record in &self.records {
             match record {
-                WalRecord::Write { file_id, offset, bytes } => {
+                WalRecord::Write { file_id, offset, start_bytes, len_bytes } => {
                     payload.push(0);
                     payload.push(*file_id as u8);
                     payload.extend_from_slice(&offset.to_le_bytes());
-                    payload.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-                    payload.extend_from_slice(bytes);
+                    payload.extend_from_slice(&start_bytes.to_le_bytes());
+                    payload.extend_from_slice(&len_bytes.to_le_bytes());
                 }
                 WalRecord::Zero { file_id, offset, end } => {
                     payload.push(1);
@@ -307,9 +326,15 @@ impl WalTransaction {
             let mut magic = [0u8; 4];
             if file.read_exact(&mut magic).is_err() { break; }
             if &magic != b"WALT" { break; }
+            let mut arena_len_buf = [0u8; 8];
+            if file.read_exact(&mut arena_len_buf).is_err() { break; }
+            let arena_len = u64::from_le_bytes(arena_len_buf);
+            let mut arena_buf = vec![0u8; arena_len as usize];
+            if file.read_exact(&mut arena_buf).is_err() { break; }
             let mut len_buf = [0u8; 4];
             if file.read_exact(&mut len_buf).is_err() { break; }
             let payload_len = u32::from_le_bytes(len_buf);
+
             let mut checksum_buf = [0u8; 4];
             if file.read_exact(&mut checksum_buf).is_err() { break; }
             let expected_checksum = u32::from_le_bytes(checksum_buf);
@@ -323,7 +348,7 @@ impl WalTransaction {
             num_records_buf.copy_from_slice(&payload[cursor..cursor+4]);
             cursor += 4;
             let num_records = u32::from_le_bytes(num_records_buf);
-
+            
             let mut records = Vec::new();
             let mut valid = true;
             for _ in 0..num_records {
@@ -339,19 +364,21 @@ impl WalTransaction {
 
                 match rec_type {
                     0 => {
-                        if cursor + 12 > payload.len() { valid = false; break; }
+                        if cursor + 16 > payload.len() { valid = false; break; }
                         let mut off_buf = [0u8; 8];
                         off_buf.copy_from_slice(&payload[cursor..cursor+8]);
                         cursor += 8;
                         let offset = u64::from_le_bytes(off_buf);
-                        let mut len_buf = [0u8; 4];
-                        len_buf.copy_from_slice(&payload[cursor..cursor+4]);
-                        cursor += 4;
-                        let bytes_len = u32::from_le_bytes(len_buf) as usize;
-                        if cursor + bytes_len > payload.len() { valid = false; break; }
-                        let bytes = payload[cursor..cursor+bytes_len].to_vec();
-                        cursor += bytes_len;
-                        records.push(WalRecord::Write { file_id, offset, bytes });
+                        let mut start_bytes_buf = [0u8; 8];
+                        start_bytes_buf.copy_from_slice(&payload[cursor..cursor+8]);
+                        let start_bytes = u64::from_le_bytes(start_bytes_buf);
+                        cursor += 8;
+                        let mut len_bytes_buf = [0u8; 8];
+                        len_bytes_buf.copy_from_slice(&payload[cursor .. cursor+8]);
+                        cursor += 8;
+                        let len_bytes = u64::from_le_bytes(len_bytes_buf);
+
+                        records.push(WalRecord::Write { file_id, offset, start_bytes, len_bytes});
                     }
                     1 => {
                         if cursor + 16 > payload.len() { valid = false; break; }
@@ -391,7 +418,7 @@ impl WalTransaction {
                 }
             }
             if valid {
-                transactions.push(WalTransaction { records });
+                transactions.push(WalTransaction { records, arena_buf, map_writes: BTreeMap::new() });
             } else {
                 break;
             }
@@ -430,7 +457,11 @@ fn replay_file(path: &PathBuf, files: &mut DBFiles) -> Result<(), DbError> {
                     FileId::NodeValue => &mut files.file_node_value,
                 };
                 match record {
-                    WalRecord::Write { offset, bytes, .. } => {
+                    WalRecord::Write { offset, start_bytes, len_bytes, .. } => {
+                        let arena_start = start_bytes as usize;
+                        let arena_end = arena_start + len_bytes as usize;
+                        let bytes = &tx.arena_buf[arena_start .. arena_end];
+
                         fm.writing_bytes_to_mmap(offset, offset + bytes.len() as u64, &bytes)?;
                     }
                     WalRecord::Zero { offset, end, .. } => {
