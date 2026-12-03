@@ -66,6 +66,7 @@ impl WalRecord {
 }
 
 
+#[derive(Debug)]
 pub enum DEADBEEF{
     DifferentLengths,
 }
@@ -104,7 +105,7 @@ const POISON_NUMBER: &[u8] = &0xdeadbeefdeadbeef_u64.to_be_bytes();
 
 fn poison_dst(dst: &mut[u8]){
     let n = dst.len().min(8);
-    dst[..n].copy_from_slice(POISON_NUMBER);
+    dst[..n].copy_from_slice(&POISON_NUMBER[..n]);
 }
 impl WalTransaction {
     /// Creates a new, empty transaction.
@@ -211,8 +212,8 @@ impl WalTransaction {
         }
         
         dst[..len].copy_from_slice(commited);
-
-        while let Some((&(_, start_offet), meta)) = self.map_writes.range((file_id, 0) .. (file_id, offset))
+        let mut iterator = self.map_writes.range((file_id, 0) .. (file_id, offset + len as u64));
+        while let Some((&(_, start_offet), meta)) = iterator
             .next_back(){
             if meta.end < offset{
                 break;
@@ -226,7 +227,7 @@ impl WalTransaction {
             let arena_start = (meta.arena_offset + delta_start) as usize;
             let arena_end = (meta.arena_offset + meta.arena_len - delta_end) as usize;
 
-            dst[start as usize .. end as usize].copy_from_slice(&self.arena_buf[arena_start .. arena_end]);
+            dst[(start - offset) as usize .. (end - offset) as usize].copy_from_slice(&self.arena_buf[arena_start .. arena_end]);
         }
         Ok(())
     }
