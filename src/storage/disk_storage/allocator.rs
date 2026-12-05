@@ -1,3 +1,4 @@
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::core::db_error::DbError;
@@ -207,10 +208,19 @@ impl<'a> AllocatedStruct<'a>
         Ok(())
     }
 
-    fn read_disk_edge(&self, offset: u64) -> Result<DiskEdge, DbError> {
+    fn read_disk_edge(&self, offset: u64) -> Result<DiskEdge, DbError>{
+        let mut disk_buf = [0u8; size_of::<DiskEdge>()];
         self.file_manager.reading_bytes(offset, offset + size_of::<DiskEdge>() as u64, |b: &[u8]| {
-                    *bytemuck::from_bytes(b)
-                })
+                    disk_buf.copy_from_slice(b);
+                })?;
+
+        if let Some(transaction) = self.tx.as_ref(){
+            let mut buf = [0u8; size_of::<DiskEdge>()];
+            transaction.read_bytes(self.file_id, &disk_buf, offset, &mut buf);
+            Ok(*bytemuck::from_bytes::<DiskEdge>(&buf))
+        } else {
+            Ok(*bytemuck::from_bytes::<DiskEdge>(&disk_buf))
+        }
     }
 
     fn print_error(&self, disk_edge: &DiskEdge, size: u64, offset: u64, index: u64) {
