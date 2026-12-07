@@ -24,7 +24,6 @@ debug = true
 tempfile = "3"
 
 [lints.clippy]
-[lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
