@@ -154,14 +154,6 @@ where
                     };
                     fm.zeroing_mmap(*offset, *end)?;
                 }
-                WalRecord::CopyWithin { file_id, src_start, src_end, dest_start } => {
-                    let fm = match file_id {
-                        FileId::NodeId => &mut self.file_node_id,
-                        FileId::NodeValue => &mut self.file_data,
-                        _ => continue,
-                    };
-                    fm.copy_within(*src_start, *src_end, *dest_start);
-                }
                 WalRecord::IncreaseFileSize { file_id: _, size: _} => {                    // Already applied directly to satisfy length checks during buffer phase.
                 }
             }

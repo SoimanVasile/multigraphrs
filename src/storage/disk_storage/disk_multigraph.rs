@@ -127,11 +127,15 @@ fn resizing_disk_node(file_manager: &mut FileManager, super_block: &mut SuperBlo
     let edge_offset= disk_node.list_edges_offset;
     let edge_offset_end = edge_offset + (disk_node.number_of_edges * size_of::<DiskEdge>() as u64);
 
+    let bytes = {
+        let mut buf = [0u8; size_of::<DiskNode>()];
+        file_manager.reading_bytes(edge_offset, edge_offset_end, |b: &[u8]| buf.copy_from_slice(b))?;
+        buf
+    };
     if let Some(t) = tx.as_deref_mut() {
-        let bytes = file_manager.reading_bytes(edge_offset, edge_offset_end, |b: &[u8]| b.to_vec())?;
         t.write_bytes(FileId::Structure, free_offset, &bytes);
     } else {
-        file_manager.copy_within(edge_offset, edge_offset_end, free_offset);
+        file_manager.writing_bytes_to_mmap(free_offset, free_offset + bytes.len() as u64, &bytes)?;
     }
     {
         let mut alloc = AllocatedStruct::new(file_manager, super_block, tx, FileId::Structure);
@@ -170,11 +174,16 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
         file_manager.increase_file_size()?;    }
 
     let src_end = old_offset + (disk_node.number_of_reverse_edges * size_of::<u64>() as u64);
+    let bytes = {
+        let mut buf = [0u8; size_of::<u64>()];
+        file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| buf.copy_from_slice(b))?;
+        buf
+    };
+
     if let Some(t) = tx.as_deref_mut() {
-        let bytes = file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| b.to_vec())?;
         t.write_bytes(FileId::Reverse, free_offset, &bytes);
     } else {
-        file_manager.copy_within(old_offset, src_end, free_offset);
+        file_manager.writing_bytes_to_mmap(free_offset, free_offset + bytes.len() as u64, &bytes)?;
     }
 
     {
@@ -665,14 +674,20 @@ where
             let src_end = src_start + size_of::<DiskEdge>() as u64;
             let dest_start = edge_offset_removed;
 
+            let bytes = {
+                let mut buf = [0u8; size_of::<DiskEdge>()];
+                self.file_manager_edge_structure.
+                    reading_bytes(src_start, src_end, |b: &[u8]| buf.copy_from_slice(b)).
+                    map_err( |e| {
+                        self.poison();
+                        e
+                    })?;
+                buf
+            };
             if let Some(ref mut t) = tx {
-                let bytes = self.file_manager_edge_structure.reading_bytes(src_start, src_end, |b: &[u8]| b.to_vec()).map_err( |e| {
-                    self.poison();
-                    e
-                })?;
                 t.write_bytes(FileId::Structure, dest_start, &bytes);
             } else {
-                self.file_manager_edge_structure.copy_within(src_start, src_end, dest_start);
+                    self.file_manager_edge_structure.writing_bytes_to_mmap(dest_start, dest_start + bytes.len() as u64, &bytes)?;
             }
         }
 
@@ -742,17 +757,8 @@ where
                     };
                     fm.zeroing_mmap(*offset, *end)?;
                 }
-                WalRecord::CopyWithin { file_id, src_start, src_end, dest_start } => {
-                    let fm = match file_id {
-                        FileId::Node => &mut self.file_manager_node,
-                        FileId::Structure => &mut self.file_manager_edge_structure,
-                        FileId::Reverse => &mut self.file_manager_reverse_edge,
-                        FileId::Data => &mut self.file_manager_weight_data,
-                        _ => continue,
-                    };
-                    fm.copy_within(*src_start, *src_end, *dest_start);
-                }
-                WalRecord::IncreaseFileSize { file_id: _, size: _} => {                    // Already applied directly to satisfy length checks during buffer phase.
+                WalRecord::IncreaseFileSize { file_id: _, size: _} => {                    
+                    // Already applied directly to satisfy length checks during buffer phase.
                 }
             }
         }
@@ -771,14 +777,22 @@ where
             let last_start = disk_node.list_reverse_edges_offset + last_index * std::mem::size_of::<u64>() as u64;
             let last_end = last_start + std::mem::size_of::<u64>() as u64;
             
-            if let Some(ref mut t) = tx {
-                let bytes = self.file_manager_reverse_edge.reading_bytes(last_start, last_end, |b: &[u8]| b.to_vec()).map_err(|e| {
+
+            let bytes = {
+                let mut buf = [0u8; size_of::<u64>()];
+                self.file_manager_reverse_edge.
+                reading_bytes(last_start, last_end, |b: &[u8]| buf.copy_from_slice(b)).
+                map_err(|e| {
                     self.poison();
                     e
                 })?;
+                buf
+            };
+
+            if let Some(ref mut t) = tx {
                 t.write_bytes(FileId::Reverse, start, &bytes);
             } else {
-                self.file_manager_reverse_edge.copy_within(last_start, last_end, start);
+                self.file_manager_reverse_edge.writing_bytes_to_mmap(start, start + bytes.len() as u64, &bytes)?;
             }
         }
 

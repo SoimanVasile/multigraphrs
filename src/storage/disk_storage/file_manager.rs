@@ -198,31 +198,6 @@ impl FileManager{
         Ok(parser(read_bytes))
     }
 
-    /// Reads a mutable slice of bytes from the memory map that can modify the memory-mapped file.
-    ///
-    /// `start` is needed to specify the starting byte offset (inclusive).
-    /// `end` is needed to specify the end byte offset (exclusive).
-    ///
-    /// # Panics
-    /// Panics if the range `[start, end)` is out of bounds for the memory map.
-    // pub fn reading_bytes_mut(&mut self, start: u64, end: u64) -> &mut [u8] {
-    //     todo!();
-        // &mut self.mmap[start as usize .. end as usize]
-    // }
-
-    /// Copies data within the memory map from a source range to a destination offset, which will eventually be flushed to disk.
-    ///
-    /// `src_start` is needed to specify the starting byte offset of the source data (inclusive).
-    /// `src_end` is needed to specify the end byte offset of the source data (exclusive).
-    /// `dest_start` is needed to specify the starting byte offset of the destination.
-    ///
-    /// # Panics
-    /// Panics if either the source range or the destination range is out of bounds.
-    pub fn copy_within(&self, _src_start: u64, _src_end: u64, _dest_start: u64){
-        todo!()
-        // self.mmap.copy_within(src_start as usize .. src_end as usize, dest_start as usize);
-    }
-
     /// Increases the size of the underlying file. Modifies the file size on disk and re-establishes the memory map.
     ///
     /// # Errors

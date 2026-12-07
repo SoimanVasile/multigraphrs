@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Write, Read, Seek};
-use std::mem::MaybeUninit;
 use std::path::PathBuf;
 use crate::storage::disk_storage::file_manager::FileManager;
 use crate::core::db_error::DbError;
@@ -45,8 +44,6 @@ pub enum WalRecord {
     Write { file_id: FileId, offset: u64, start_bytes: u64, len_bytes: u64 },
     /// Zero out the byte range `[offset, end)`.
     Zero { file_id: FileId, offset: u64, end: u64 },
-    /// Copy the byte range `[src_start, src_end)` to `dest_start`.
-    CopyWithin { file_id: FileId, src_start: u64, src_end: u64, dest_start: u64 },
     /// Double (or grow by 4 GB) the file, recording the target `size`
     /// so replay can skip the resize if the file is already large enough.
     IncreaseFileSize { file_id: FileId, size: u64 },
@@ -59,7 +56,6 @@ impl WalRecord {
         match self {
             WalRecord::Write { file_id, .. } => *file_id,
             WalRecord::Zero { file_id, .. } => *file_id,
-            WalRecord::CopyWithin { file_id, .. } => *file_id,
             WalRecord::IncreaseFileSize { file_id, .. } => *file_id,
         }
     }
@@ -67,7 +63,7 @@ impl WalRecord {
 
 
 #[derive(Debug)]
-pub enum DEADBEEF{
+pub enum WalError{
     DifferentLengths,
 }
 // Struct to keep the information of the bytes written inside the wal transaction
@@ -90,7 +86,7 @@ impl MapInfo{
 #[derive(Debug)]
 pub struct WalTransaction{
     pub records: Vec<WalRecord>,
-    pub map_writes: BTreeMap<(FileId, u64), MapInfo>,
+    map_writes: BTreeMap<(FileId, u64), MapInfo>,
     pub arena_buf: Vec<u8>,
 }
 
@@ -202,13 +198,13 @@ impl WalTransaction {
     /// ! The length of the commited will be the length of the bytes read
     /// if the function has any errors, it will write 0xdeadbeefdeadbeef in the first 8 bytes
     /// 
-    pub fn read_bytes(&self, file_id: FileId, commited: &[u8], offset: u64, dst: &mut[u8]) -> Result<(), DEADBEEF>{
+    pub fn read_bytes(&self, file_id: FileId, commited: &[u8], offset: u64, dst: &mut[u8]) -> Result<(), WalError>{
 
         let len = commited.len();
         
         if commited.len() != dst.len(){
             poison_dst(dst);
-            return Err(DEADBEEF::DifferentLengths);
+            return Err(WalError::DifferentLengths);
         }
         
         dst[..len].copy_from_slice(commited);
@@ -235,11 +231,6 @@ impl WalTransaction {
     /// Appends a [`WalRecord::Zero`] that zeroes the range `[offset, end)`.
     pub fn zero_mmap(&mut self, file_id: FileId, offset: u64, end: u64) {
         self.records.push(WalRecord::Zero { file_id, offset, end });
-    }
-
-    /// Appends a [`WalRecord::CopyWithin`] that copies `[src_start, src_end)` to `dest_start`.
-    pub fn copy_within(&mut self, file_id: FileId, src_start: u64, src_end: u64, dest_start: u64) {
-        self.records.push(WalRecord::CopyWithin { file_id, src_start, src_end, dest_start });
     }
 
     /// Appends a [`WalRecord::IncreaseFileSize`] that records the new target `size`.
@@ -291,13 +282,6 @@ impl WalTransaction {
                     payload.push(*file_id as u8);
                     payload.extend_from_slice(&offset.to_le_bytes());
                     payload.extend_from_slice(&end.to_le_bytes());
-                }
-                WalRecord::CopyWithin { file_id, src_start, src_end, dest_start } => {
-                    payload.push(2);
-                    payload.push(*file_id as u8);
-                    payload.extend_from_slice(&src_start.to_le_bytes());
-                    payload.extend_from_slice(&src_end.to_le_bytes());
-                    payload.extend_from_slice(&dest_start.to_le_bytes());
                 }
                 WalRecord::IncreaseFileSize { file_id, size } => {
                     payload.push(3);
@@ -393,20 +377,6 @@ impl WalTransaction {
                         let end = u64::from_le_bytes(end_buf);
                         records.push(WalRecord::Zero { file_id, offset, end });
                     }
-                    2 => {
-                        if cursor + 24 > payload.len() { valid = false; break; }
-                        let mut buf8 = [0u8; 8];
-                        buf8.copy_from_slice(&payload[cursor..cursor+8]);
-                        cursor += 8;
-                        let src_start = u64::from_le_bytes(buf8);
-                        buf8.copy_from_slice(&payload[cursor..cursor+8]);
-                        cursor += 8;
-                        let src_end = u64::from_le_bytes(buf8);
-                        buf8.copy_from_slice(&payload[cursor..cursor+8]);
-                        cursor += 8;
-                        let dest_start = u64::from_le_bytes(buf8);
-                        records.push(WalRecord::CopyWithin { file_id, src_start, src_end, dest_start });
-                    }
                     3 => {
                         if cursor + 8 > payload.len() { valid = false; break; }
                         let mut buf8 = [0u8; 8];
@@ -467,9 +437,6 @@ fn replay_file(path: &PathBuf, files: &mut DBFiles) -> Result<(), DbError> {
                     }
                     WalRecord::Zero { offset, end, .. } => {
                         fm.zeroing_mmap(offset, end)?;
-                    }
-                    WalRecord::CopyWithin { src_start, src_end, dest_start, .. } => {
-                        fm.copy_within(src_start, src_end, dest_start);
                     }
                     WalRecord::IncreaseFileSize { size, .. } => {
                         if fm.file_len().unwrap() < size {

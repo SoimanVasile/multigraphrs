@@ -1,4 +1,3 @@
-use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::core::db_error::DbError;
@@ -216,7 +215,7 @@ impl<'a> AllocatedStruct<'a>
 
         if let Some(transaction) = self.tx.as_ref(){
             let mut buf = [0u8; size_of::<DiskEdge>()];
-            transaction.read_bytes(self.file_id, &disk_buf, offset, &mut buf);
+            transaction.read_bytes(self.file_id, &disk_buf, offset, &mut buf)?;
             Ok(*bytemuck::from_bytes::<DiskEdge>(&buf))
         } else {
             Ok(*bytemuck::from_bytes::<DiskEdge>(&disk_buf))

@@ -1,6 +1,6 @@
 use std::{fmt, sync::mpsc::{RecvError, SendError}};
 
-use crate::storage::disk_storage::file_manager::{FMRequest, FMResponse};
+use crate::storage::disk_storage::{file_manager::{FMRequest, FMResponse}, wal::WalError};
 
 /// Represents fatal engine, I/O, and storage errors.
 ///
@@ -67,6 +67,12 @@ impl From<std::io::Error> for DbError {
 impl From<RecvError> for DbError {
     fn from(_: RecvError) -> Self {
         DbError::WalThreadDead
+    }
+}
+
+impl From<WalError> for DbError{
+    fn from(_: WalError) -> Self{
+        DbError::CorruptedWal(String::from("Error at reading"))
     }
 }
 
