@@ -38,7 +38,7 @@ const WAL_BIN_MAX_FILE_SIZE: u64 = 1024 * 1024 * 1024;
 /// * `tx` - the [`WalTransaction`] to save the changes
 /// 
 ///
-fn allocated_disk_node(disk_node: &mut DiskNode, file_manager: &mut FileManager, file_id: FileId, super_block: &mut SuperBlock, tx: &mut WalTransaction) -> Result<(), DbError>{
+fn allocated_disk_node(disk_node: &mut DiskNode, file_manager: &mut FileManager, file_id: FileId, super_block: &SuperBlock, tx: &mut WalTransaction) -> Result<(), DbError>{
 
     let (edge_offset, capacity) = match file_id{
         FileId::Structure => (&mut disk_node.list_edges_offset, disk_node.capacity),
@@ -115,7 +115,7 @@ fn allocate_memory(file_manager: &mut FileManager, super_block: &SuperBlock, tx:
 ///
 /// # Panics
 /// Panics if memory cannot be allocated.
-fn resizing_disk_node(file_manager: &mut FileManager, super_block: &mut SuperBlock, disk_node: &mut DiskNode, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError>{
+fn resizing_disk_node(file_manager: &mut FileManager, super_block: &SuperBlock, disk_node: &mut DiskNode, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError>{
     disk_node.capacity *= 2;
     let free_offset = {
         allocate_memory(file_manager, super_block, tx.as_deref_mut(), FileId::Structure, disk_node.capacity)?
@@ -320,7 +320,7 @@ where
     /// flushes all four memory-mapped data files so the operations in the now
     /// `old_wal.bin` are persisted. On the *next* rotation the background thread
     /// deletes `old_wal.bin` — by that point this flush is guaranteed complete.
-    fn commit_and_flush(&mut self, tx: &WalTransaction) -> Result<(), DbError> {
+    fn commit_and_flush(&self, tx: &WalTransaction) -> Result<(), DbError> {
         let rotated = self.wal_manager.commit(tx).map_err(DbError::Io)?;
         if rotated {
             self.file_manager_node.flush()?;
@@ -1591,14 +1591,16 @@ where
         Ok(self.hashed_nodes.get(key))
     }
 
-    fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, GraphError> {
+    fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, Self::Error> {
         self.hashed_nodes.remove(key).map_err(|e| {
             GraphError::Db(e)
         })
     }
 
-    fn reverse_hashing_get_node_data(&self, id: u64) -> Option<K> {
-        self.hashed_nodes.reverse_node_data(id)
+    fn reverse_hashing_get_node_data(&self, id: u64) -> Result<Option<K>, Self::Error> {
+        self.hashed_nodes.reverse_node_data(id).map_err(|e| {
+            GraphError::Db(e)
+        })
     }
 
     fn hashed_nodes_bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), GraphError> {

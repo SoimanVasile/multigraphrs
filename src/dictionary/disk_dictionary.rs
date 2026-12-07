@@ -113,7 +113,7 @@ where
         Ok(())
     }
 
-    fn resize_file_node(&mut self, offset: u64, tx: &mut WalTransaction) -> Result<(), DbError>{
+    fn resize_file_node(&self, offset: u64, tx: &mut WalTransaction) -> Result<(), DbError>{
         while offset > self.file_node_id.file_len()? {
             let next_size = self.file_node_id.check_next_size(self.file_node_id.file_len()?)?;
             tx.increase_file_size(FileId::NodeId, next_size);
@@ -122,7 +122,7 @@ where
         Ok(())
     }
 
-    fn resize_file_data(&mut self, offset: u64, tx: &mut WalTransaction) -> Result<(), DbError>{
+    fn resize_file_data(&self, offset: u64, tx: &mut WalTransaction) -> Result<(), DbError>{
         while offset > self.file_data.file_len()? {
             let next_size = self.file_data.check_next_size(self.file_data.file_len()?)?;
             tx.increase_file_size(FileId::NodeValue, next_size);
@@ -251,19 +251,19 @@ where
         Ok(self.hashing.remove(key))
     }
 
-    fn reverse_node_data(&self, id: u64) -> Option<K> {
+    fn reverse_node_data(&self, id: u64) -> Result<Option<K>, Self::Error> {
         let offset = self.calculate_offset_from_id(id);
 
-        let node_id: NodeId = self.file_node_id.reading_bytes(offset, offset + std::mem::size_of::<NodeId>() as u64, |b: &[u8]| NodeId::from_bytes(b)).unwrap();
+        let node_id: NodeId = self.file_node_id.reading_bytes(offset, offset + std::mem::size_of::<NodeId>() as u64, |b: &[u8]| NodeId::from_bytes(b))?;
 
         if node_id.data_len == u64::MAX{
-            None
+            Ok(None)
         }else{
             let start = node_id.data_offset;
             let end = start + node_id.data_len;
-            let key = self.file_data.reading_bytes(start, end, |b: &[u8]| K::from_bytes(b)).unwrap();
+            let key = self.file_data.reading_bytes(start, end, |b: &[u8]| K::from_bytes(b))?;
 
-            Some(key)
+            Ok(Some(key))
         }
     }
 

@@ -7,7 +7,7 @@ use crate::storage::disk_storage::from_disk_bytes::AsDiskBytes;
 ///
 /// An edge is always stored inside the adjacency list of a "source" node, 
 /// so it only needs to keep track of its `target` and `weight`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Edge<W>
 where
@@ -27,8 +27,8 @@ where
     ///
     /// The `target` is the node identifier, and `weight` is cloned and stored
     /// to represent the cost or data of the connection.
-    pub fn new(target: u64, weight: &W) -> Edge<W> {
-        Edge { target, weight: weight.clone()}
+    pub fn new(target: u64, weight: &W) -> Self {
+        Self{ target, weight: weight.clone()}
     }
 
     /// Returns the target node identifier for this edge.
@@ -44,7 +44,7 @@ where
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeView<K, W>
 where
     K: Clone + Hash + Eq + AsDiskBytes + FromDiskBytes,
@@ -63,8 +63,8 @@ where
     ///
     /// The returned struct owns independent copies of both values;
     /// mutating them will not affect the original graph data. `target` is the node key, and `weight` is the edge data.
-    pub fn new(target: &K, weight: &W) -> EdgeView<K, W>{
-        EdgeView { target: target.clone(), weight: weight.clone() }
+    pub fn new(target: &K, weight: &W) -> Self {
+        Self { target: target.clone(), weight: weight.clone() }
     }
     /// Returns an immutable reference to the target node key.
     ///

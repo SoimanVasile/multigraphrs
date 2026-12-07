@@ -257,7 +257,7 @@ where
 
     fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, Self::Error>;
 
-    fn reverse_hashing_get_node_data(&self, id: u64) -> Option<K>;
+    fn reverse_hashing_get_node_data(&self, id: u64) -> Result<Option<K>, Self::Error>;
 
     fn hashed_nodes_bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), Self::Error>;
 }

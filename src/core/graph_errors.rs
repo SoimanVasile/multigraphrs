@@ -38,10 +38,10 @@ pub enum GraphError {
 impl fmt::Display for GraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GraphError::NodeNotFound => write!(f, "Node not found in the graph"),
-            GraphError::NodeAlreadyExists => write!(f, "Node already exists in the graph"),
-            GraphError::EdgeDoesntExist => write!(f, "Edge does not exist in the graph"),
-            GraphError::Db(e) => write!(f, "Database error: {}", e),
+            Self::NodeNotFound => write!(f, "Node not found in the graph"),
+            Self::NodeAlreadyExists => write!(f, "Node already exists in the graph"),
+            Self::EdgeDoesntExist => write!(f, "Edge does not exist in the graph"),
+            Self::Db(e) => write!(f, "Database error: {e}"),
         }
     }
 }
@@ -49,7 +49,7 @@ impl fmt::Display for GraphError {
 impl std::error::Error for GraphError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            GraphError::Db(e) => Some(e),
+            Self::Db(e) => Some(e),
             _ => None,
         }
     }
@@ -57,7 +57,7 @@ impl std::error::Error for GraphError {
 
 impl From<DbError> for GraphError {
     fn from(err: DbError) -> Self {
-        GraphError::Db(err)
+        Self::Db(err)
     }
 }
 

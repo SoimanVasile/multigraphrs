@@ -1,4 +1,4 @@
-//! # MultiGraphRs
+//! # `MultiGraphRs`
 //!
 //! A strategy-pattern based multigraph library for Rust. One generic [`MultiGraph<K, W, S, B>`]
 //! struct adapts its behavior at compile time — directed, undirected, weighted, or unweighted —
@@ -103,13 +103,21 @@ where
     /// custom backend like [`DiskStorage`].
     pub fn with_backend(backend: B) -> Self {
         let node_count = backend.node_count().unwrap_or(0);
-        MultiGraph {
+        Self {
             adjacency_list: backend,
             node_count,
             _marker: PhantomData,
         }
     }
 
+    fn get_source_target_hashed(&self, source: &K, target: &K) -> Result<(u64, u64), GraphError>{
+        let Some(source_hashed) = self.adjacency_list.hashed_nodes_get(source)? else {return Err(GraphError::NodeNotFound);};
+
+
+        let Some(target_hashed) = self.adjacency_list.hashed_nodes_get(target)? else {return Err(GraphError::NodeNotFound);};
+        
+        Ok((source_hashed, target_hashed))
+    }
     /// Inserts a single, disconnected node into the graph.
     ///
     /// Returns the inserted key on success. If a node with the same key already
@@ -200,10 +208,7 @@ where
     /// Panics if the internal reverse-lookup vector is out of sync with the
     /// hash map — this indicates a bug in the library, not user error.
     pub fn remove_node(&mut self, source: &K) -> Result<(), GraphError> {
-        let index = match self.adjacency_list.hashed_nodes_remove(source)? {
-            Some(idx) => idx,
-            None => return Err(GraphError::NodeNotFound),
-        };
+        let Some(index) = self.adjacency_list.hashed_nodes_remove(source)? else {return Err(GraphError::NodeNotFound);};
 
         S::remove_node(&mut self.adjacency_list, index)?;
         self.node_count -= 1;
@@ -233,14 +238,17 @@ where
     /// Panics if any edge targets a node whose reverse-lookup entry is `None`
     /// (internal inconsistency).
     pub fn get_neighbours(&self, source: &K) -> Result<Vec<EdgeView<K, W>>, GraphError>{
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
+        let Some(source_hashed) = self.adjacency_list.hashed_nodes_get(source)? else {
+            return Err(GraphError::NodeNotFound);
         };
+
         let neighbours = self.adjacency_list.get_edges(&source_hashed);
 
-        Ok(neighbours.map(|edge| {
-            EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight())
+        Ok(neighbours.flat_map(|edge| {
+            let Some(target) = self.adjacency_list.reverse_hashing_get_node_data(edge.target)? else {
+                return Err(GraphError::NodeNotFound);
+            };
+            Ok(EdgeView::new(&target, &edge.get_weight()))
         }).collect())
     }
 
@@ -278,18 +286,11 @@ where
     /// Returns `false` (rather than an error) if either node does not exist.
     pub fn contains_edge(&self, source: &K, target: &K) -> Result<bool, GraphError>{
 
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-            Some(t) => t,
-            None => return Ok(false),
-        };
-
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-            Some(t) => t,
-            None => return Ok(false),
-        };
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
         Ok(self.adjacency_list.contains_edge(&source_hashed, &target_hashed).is_ok())
     }
+
 }
 
 // --- Strategy-Specific Implementations ---
@@ -300,7 +301,8 @@ where
     W: Clone + std::cmp::PartialEq + AsDiskBytes + FromDiskBytes,
 {
     /// Creates a new, empty weighted undirected graph backed by RAM.
-    pub fn new() -> MultiGraph<K, W, Weighted, RamStorage<K, W>> {
+    #[must_use]
+    pub fn new() -> Self {
         Self::with_backend(RamStorage::new())
     }
 }
@@ -333,18 +335,11 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn add_edge(&mut self, source: K, target: K, weight: W) -> Result<EdgeView<K, W>, GraphError> {
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn add_edge(&mut self, source: &K, target: &K, weight: &W) -> Result<EdgeView<K, W>, GraphError> {
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
-        let edge = Weighted::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, &weight)?;
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        let edge = Weighted::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, weight)?;
+        Ok(EdgeView::new(target, &edge.get_weight()))
 
     }
 
@@ -359,15 +354,7 @@ where
                 hashed_edges.clear();
             }
 
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_edges.push((source_hashed, target_hashed, weight.clone()));
         }
@@ -390,15 +377,7 @@ where
                 hashed_edges.clear();
             }
 
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue,
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue,
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_edges.push((source_hashed, target_hashed, weight.clone()));
         }
@@ -421,19 +400,12 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn remove_edge(&mut self, source: K, target: K, weight: W) -> Result<EdgeView<K, W>, GraphError>{
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn remove_edge(&mut self, source: &K, target: &K, weight: &W) -> Result<EdgeView<K, W>, GraphError>{
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
-        let edge = Weighted::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, &weight)?;
+        let edge = Weighted::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, weight)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 }
 
@@ -444,7 +416,8 @@ where
     W: Clone + std::cmp::PartialEq + AsDiskBytes + FromDiskBytes,
 {
     /// Creates a new, empty weighted directed graph backed by RAM.
-    pub fn new() -> MultiGraph<K, W, WeightedDirected, RamStorage<K, W>> {
+    #[must_use]
+    pub fn new() -> Self {
         Self::with_backend(RamStorage::new())
     }
 }
@@ -464,19 +437,12 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn add_edge(&mut self, source: K, target: K, weight: W) -> Result<EdgeView<K, W>, GraphError> {
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn add_edge(&mut self, source: &K, target: &K, weight: &W) -> Result<EdgeView<K, W>, GraphError> {
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
-        let edge = WeightedDirected::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, &weight)?;
+        let edge = WeightedDirected::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, weight)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 
     /// Adds multiple weighted, directed edges in bulk, skipping any whose
@@ -490,15 +456,7 @@ where
                 hashed_edges.clear();
             }
 
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_edges.push((source_hashed, target_hashed, weight.clone()));
         }
@@ -521,19 +479,12 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn remove_edge(&mut self, source: K, target: K, weight: W) -> Result<EdgeView<K, W>, GraphError>{
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn remove_edge(&mut self, source: &K, target: &K, weight: &W) -> Result<EdgeView<K, W>, GraphError>{
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
-        let edge = WeightedDirected::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, &weight)?;
+        let edge = WeightedDirected::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, weight)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 }
 
@@ -542,7 +493,8 @@ where
     K: Eq + Hash + Clone + AsDiskBytes + FromDiskBytes,
 {
     /// Creates a new, empty unweighted directed graph backed by RAM.
-    pub fn new() -> MultiGraph<K, u32, Directed, RamStorage<K, u32>> {
+    #[must_use]
+    pub fn new() -> Self {
         Self::with_backend(RamStorage::new())
     }
 }
@@ -561,20 +513,13 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn add_edge(&mut self, source: K, target: K) -> Result<EdgeView<K, u32>, GraphError> {
+    pub fn add_edge(&mut self, source: &K, target: &K) -> Result<EdgeView<K, u32>, GraphError> {
  
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
         let edge = Directed::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, &1)?;
         
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 
     /// Adds multiple unweighted, directed edges in bulk, skipping any whose
@@ -590,15 +535,7 @@ where
                 hashed_edges.clear();
             }
             
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue,
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue,
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_edges.push((source_hashed, target_hashed, 1u32));
         }
@@ -619,19 +556,12 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn remove_edge(&mut self, source: K, target: K) -> Result<EdgeView<K, u32>, GraphError>{
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn remove_edge(&mut self, source: &K, target: &K) -> Result<EdgeView<K, u32>, GraphError>{
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
         let edge = Directed::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, &1)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 
     /// Removes multiple unweighted, directed edges in bulk, skipping any whose
@@ -645,15 +575,7 @@ where
                 hashed_edges.clear();
             }
 
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue,
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue,
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_edges.push((source_hashed, target_hashed, 1));
         }
@@ -671,7 +593,8 @@ where
     K: Eq + Hash + Clone + AsDiskBytes + FromDiskBytes,
 {
     /// Creates a new, empty unweighted undirected graph backed by RAM.
-    pub fn new() -> MultiGraph<K, u32, Undirected, RamStorage<K, u32>> {
+    #[must_use]
+    pub fn new() -> Self {
         Self::with_backend(RamStorage::new())
     }
 }
@@ -692,20 +615,13 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn add_edge(&mut self, source: K, target: K) -> Result<EdgeView<K, u32>, GraphError> {
+    pub fn add_edge(&mut self, source: &K, target: &K) -> Result<EdgeView<K, u32>, GraphError> {
  
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
         let edge = Undirected::add_edge(&mut self.adjacency_list, source_hashed, target_hashed, &1)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
 
     /// Adds multiple unweighted, undirected edges in bulk, skipping any whose
@@ -718,15 +634,7 @@ where
                 hashed_nodes.clear();
             }
 
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue,
-            };
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else {continue;};
 
             hashed_nodes.push((source_hashed, target_hashed, 1));
         }
@@ -748,16 +656,8 @@ where
                 Undirected::bulk_remove_edge(&mut self.adjacency_list, &hashed_edges)?;
                 hashed_edges.clear();
             }
-
-            let source_hashed = match self.adjacency_list.hashed_nodes_get(source)?{
-                Some(t) => t,
-                None => continue,
-            };
-
-            let target_hashed = match self.adjacency_list.hashed_nodes_get(target)?{
-                Some(t) => t,
-                None => continue,
-            };
+            
+            let Ok((source_hashed, target_hashed)) = self.get_source_target_hashed(source, target) else { continue; };
 
             hashed_edges.push((source_hashed, target_hashed, 1));
         }
@@ -779,18 +679,14 @@ where
     ///
     /// # Panics
     /// Panics if the reverse-lookup entry for the edge target is `None`.
-    pub fn remove_edge(&mut self, source: K, target: K) -> Result<EdgeView<K, u32>, GraphError>{
-        let source_hashed = match self.adjacency_list.hashed_nodes_get(&source)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
+    pub fn remove_edge(&mut self, source: &K, target: &K) -> Result<EdgeView<K, u32>, GraphError>{
+        let (source_hashed, target_hashed) = self.get_source_target_hashed(source, target)?;
 
-        let target_hashed = match self.adjacency_list.hashed_nodes_get(&target)?{
-            Some(t) => t,
-            None => return Err(GraphError::NodeNotFound),
-        };
         let edge = Undirected::remove_edge(&mut self.adjacency_list, source_hashed, target_hashed, &1)?;
 
-        Ok(EdgeView::new(&self.adjacency_list.reverse_hashing_get_node_data(edge.get_target()).unwrap(), &edge.get_weight()))
+        Ok(EdgeView::new(target, &edge.get_weight()))
     }
+
 }
+
+

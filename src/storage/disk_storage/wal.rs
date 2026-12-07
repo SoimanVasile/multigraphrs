@@ -97,7 +97,7 @@ impl Default for WalTransaction {
 }
 
 const INIT_CAP_TRANSACTION: usize = 1<<10;
-const POISON_NUMBER: &[u8] = &0xdeadbeefdeadbeef_u64.to_be_bytes();
+const POISON_NUMBER: &[u8] = &0xdead_beef_dead_beef_u64.to_be_bytes();
 
 fn poison_dst(dst: &mut[u8]){
     let n = dst.len().min(8);

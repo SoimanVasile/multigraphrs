@@ -286,7 +286,7 @@ impl<'a> AllocatedStruct<'a>
         Ok(())
     }
 
-    fn remove_head(&mut self, index: u64) -> Result<u64, DbError>{
+    fn remove_head(&self, index: u64) -> Result<u64, DbError>{
         let offset = self.allocator_strategy.get_ith_header_list(index);
 
         let disk_edge = self.read_disk_edge(offset)?;

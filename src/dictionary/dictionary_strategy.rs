@@ -42,7 +42,7 @@ where
     /// Returns a [`Self::Error`] if an underlying storage operation fails during removal.
     fn remove(&mut self, key: &K ) -> Result<Option<u64>, Self::Error>;
 
-    fn reverse_node_data(&self, id: u64) -> Option<K>;
+    fn reverse_node_data(&self, id: u64) -> Result<Option<K>, Self::Error>;
 
     fn bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), Self::Error>;
 }

@@ -64,11 +64,11 @@ where
         Ok(id)
     }
 
-    fn reverse_node_data(&self, id: u64) -> Option<K> {
+    fn reverse_node_data(&self, id: u64) -> Result<Option<K>, Self::Error> {
         if id >= self.reverese_hashed_nodes.len() as u64{
-            return None;
+            return Ok(None);
         }
-        self.reverese_hashed_nodes[id as usize].clone()
+        Ok(self.reverese_hashed_nodes[id as usize].clone())
     }
 
     fn bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), Infallible> {
