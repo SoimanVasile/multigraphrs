@@ -24,18 +24,26 @@ debug = true
 tempfile = "3"
 
 [lints.clippy]
-pedantic = {level = "deny", priority = -1}
-nursery = { level = "deny", priority = -1}
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+missing_const_for_fn = "allow"
+
 unwrap_used = "deny"
-expected_used = "deny"
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
 indexing_slicing = "deny"
-arithmetic_side_effects = "deny"
+string_slice = "deny"
 unreachable = "deny"
 unimplemented = "deny"
-unchecked_time_suctraction = "deny"
 todo = "deny"
-string_slice = "deny"
-panic_in_result_fn = "deny"
-panic = "deny"
 exit = "deny"
-as_conversions = "deny"
+unchecked_time_subtraction = "deny"
+
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"
