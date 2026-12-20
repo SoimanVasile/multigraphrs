@@ -12,6 +12,12 @@ const NUMBER_OF_LINKED_LIST: u32 = 7;
 const MIN_SIZE: u32 = 7;
 
 
+fn print_error(disk_edge: &DiskEdge, size: u64, offset: u64, index: u64) {
+    println!("PANIC AVERTED! weight_len: {}, size: {}, disk_edge weight_offset: {}, disk_edge node: {}", disk_edge.weight_len, size, disk_edge.weight_offset, disk_edge.node);
+    println!("offset_free_memory: {offset}");
+    println!("index: {index}");
+
+}
 /// The main allocator struct responsible for managing disk space.
 ///
 /// # Invariants
@@ -39,7 +45,7 @@ pub struct AllocatedStruct<'a>
 impl<'a> AllocatedStruct<'a>
 {
 
-    /// Creates a new [AllocatedStruct] with the provided file manager, super block, optional transaction, and file ID.
+    /// Creates a new [`AllocatedStruct`] with the provided file manager, super block, optional transaction, and file ID.
     ///
     /// # Arguments
     /// * `file_manager` - Manages reading and writing to the disk to apply allocations.
@@ -70,7 +76,7 @@ impl<'a> AllocatedStruct<'a>
     }
 
     pub fn get_number_link_list(&self) -> u64{
-        self.number_link_list.load(Ordering::Relaxed) as u64
+        u64::from(self.number_link_list.load(Ordering::Relaxed))
     }
 
     /// Determines the appropriate bucket index for a given allocation size.
@@ -99,7 +105,7 @@ impl<'a> AllocatedStruct<'a>
         if *size < 64 {return 0;}
 
         let aux = *size >> self.min_size.load(Ordering::Relaxed);
-        let index = u64::BITS as u64 - 1 - aux.leading_zeros() as u64;
+        let index = u64::from(u64::BITS) - 1 - u64::from(aux.leading_zeros());
 
         index.min(self.get_number_link_list() - 1)
     }
@@ -116,11 +122,11 @@ impl<'a> AllocatedStruct<'a>
     /// * `new_offset` - The starting offset of the remainder block to be split.
     /// * `new_cap` - The total capacity of the remainder to distribute into free lists.
     fn split_capacity_into_power_of_2s(&mut self, new_offset: u64, new_cap: u64) -> Result<(), DbError>{
-        let min_size: u64 = self.get_min_size() as u64;
+        let min_size: u64 = u64::from(self.get_min_size());
         let mut cap_div: u64 = new_cap >> min_size;
         let mut padding = 0;
         while cap_div != 0 {
-            let index = cap_div.trailing_zeros() as u64;
+            let index = u64::from(cap_div.trailing_zeros());
             let header_index = index.min(self.get_number_link_list() - 1);
 
             let next_offset = self.allocator_strategy.get_ith_header_list(header_index);
@@ -132,7 +138,7 @@ impl<'a> AllocatedStruct<'a>
 
             let new_disk_edge: DiskEdge = DiskEdge::new(next_offset, chunk_size, u64::MAX);
 
-            self.write_disk_edges(&start_offset, &end_offset, &new_disk_edge)?;
+            self.write_disk_edges(start_offset, end_offset, &new_disk_edge)?;
             self.allocator_strategy.set_ith_header_list(header_index, start_offset);
 
             cap_div &= cap_div-1;
@@ -147,19 +153,19 @@ impl<'a> AllocatedStruct<'a>
     /// # Arguments
     /// * `prev_offset` - The offset of the previous block to update its next pointer, or `u64::MAX` if current is head.
     /// * `cur_offset` - The offset of the current block being removed.
-    fn skip_cur(&mut self, prev_offset: &u64, cur_offset: &u64) -> Result<(), DbError>{
-        let cur_disk_edge: DiskEdge = self.read_disk_edge(*cur_offset)?;
-        if *prev_offset == u64::MAX{
+    fn skip_cur(&mut self, prev_offset: u64, cur_offset: u64) -> Result<(), DbError>{
+        let cur_disk_edge: DiskEdge = self.read_disk_edge(cur_offset)?;
+        if prev_offset == u64::MAX{
             self.allocator_strategy.set_ith_header_list(self.get_number_link_list() - 1, cur_disk_edge.weight_offset);
             return Ok(());
         }
 
-        let prev_disk_edge: DiskEdge = self.read_disk_edge(*prev_offset)?;
+        let prev_disk_edge: DiskEdge = self.read_disk_edge(prev_offset)?;
 
         let cap = prev_disk_edge.weight_len;
         let new_prev_disk_edge = DiskEdge::new(cur_disk_edge.weight_offset, cap, u64::MAX);
 
-        self.write_disk_edges(prev_offset, &(*prev_offset + cap), &new_prev_disk_edge)?;
+        self.write_disk_edges(prev_offset, prev_offset + cap, &new_prev_disk_edge)?;
         Ok(())
     }
 
@@ -170,13 +176,13 @@ impl<'a> AllocatedStruct<'a>
     /// * `start_offset` - The starting offset for the front boundary tag.
     /// * `end_offset` - The end offset to place the back boundary tag just before it.
     /// * `disk_edge` - The boundary tag metadata to write.
-    fn write_disk_edges(&mut self, start_offset: &u64, end_offset: &u64, disk_edge: &DiskEdge) -> Result<(), DbError>{
+    fn write_disk_edges(&mut self, start_offset: u64, end_offset: u64, disk_edge: &DiskEdge) -> Result<(), DbError>{
         if let Some(ref mut t) = self.tx {
-            t.write_bytes(self.file_id, *start_offset, disk_edge.convert_into_bytes());
-            t.write_bytes(self.file_id, *end_offset - size_of::<DiskEdge>() as u64, disk_edge.convert_into_bytes());
+            t.write_bytes(self.file_id, start_offset, disk_edge.convert_into_bytes());
+            t.write_bytes(self.file_id, end_offset - size_of::<DiskEdge>() as u64, disk_edge.convert_into_bytes());
         } else {
-            self.file_manager.writing_bytes_to_mmap(*start_offset, *start_offset+ size_of::<DiskEdge>() as u64, disk_edge.convert_into_bytes())?;
-            self.file_manager.writing_bytes_to_mmap(*end_offset - size_of::<DiskEdge>() as u64, *end_offset, disk_edge.convert_into_bytes())?;
+            self.file_manager.writing_bytes_to_mmap(start_offset, start_offset+ size_of::<DiskEdge>() as u64, disk_edge.convert_into_bytes())?;
+            self.file_manager.writing_bytes_to_mmap(end_offset - size_of::<DiskEdge>() as u64, end_offset, disk_edge.convert_into_bytes())?;
         }
 
         Ok(())
@@ -222,23 +228,17 @@ impl<'a> AllocatedStruct<'a>
         }
     }
 
-    fn print_error(&self, disk_edge: &DiskEdge, size: u64, offset: u64, index: u64) {
-        println!("PANIC AVERTED! weight_len: {}, size: {}, disk_edge weight_offset: {}, disk_edge node: {}", disk_edge.weight_len, size, disk_edge.weight_offset, disk_edge.node);
-        println!("offset_free_memory: {}", offset);
-        println!("index: {}", index);
-
-    }
 
     fn insert_free_space(&mut self, new_cap: u64, new_offset: u64, cur_disk_edge: &DiskEdge) -> Result<(), DbError> {
 
-        if new_cap & (new_cap-1) == 0{
+        if new_cap.is_power_of_two(){
             let new_index = self.find_index(&new_cap);
 
             let next = self.allocator_strategy.get_ith_header_list(new_index);
             self.allocator_strategy.set_ith_header_list(new_index, new_offset);
             let new_disk_edge: DiskEdge = DiskEdge::new(next, new_cap, cur_disk_edge.node);
 
-            self.write_disk_edges(&new_offset, &(new_offset + new_cap), &new_disk_edge)?;
+            self.write_disk_edges(new_offset, new_offset + new_cap, &new_disk_edge)?;
         }else{
             self.split_capacity_into_power_of_2s(new_offset, new_cap)?;
         }
@@ -256,7 +256,7 @@ impl<'a> AllocatedStruct<'a>
             let disk_edge = self.read_disk_edge(offset)?;
 
             if disk_edge.weight_len >= size{
-                self.skip_cur(&prev_offset, &offset)?;
+                self.skip_cur(prev_offset, offset)?;
                 break;
             }
 
@@ -273,7 +273,7 @@ impl<'a> AllocatedStruct<'a>
         let cap = disk_edge.weight_len;
 
         if cap < size{
-            self.print_error(&disk_edge, size, offset, self.find_index(&cap));
+            print_error(&disk_edge, size, offset, self.find_index(&cap));
             return Err(DbError::AllocatorError);
         }
 
@@ -348,7 +348,7 @@ impl<'a> AllocatedStruct<'a>
         let next_offset = self.allocator_strategy.get_ith_header_list(index);
         let disk_edge = DiskEdge::new(next_offset, capacity, u64::MAX);
 
-        self.write_disk_edges(&offset, &end_offset, &disk_edge)?;
+        self.write_disk_edges(offset, end_offset, &disk_edge)?;
         self.allocator_strategy.set_ith_header_list(index, offset);
         Ok(())
     }
@@ -360,10 +360,11 @@ pub struct Deallocate{
 }
 
 impl Deallocate{
+    #[must_use]
     pub fn new(offset: u64, capacity: u64) -> Self{
         Self{
-            capacity,
             offset,
+            capacity,
         }
     }
 }

@@ -21,14 +21,15 @@ pub enum FileId {
 
 impl FileId {
     /// Converts a `u8` value into an `Option<FileId>`.
+    #[must_use]
     pub fn from_u8(val: u8) -> Option<Self> {
         match val {
-            0 => Some(FileId::Node),
-            1 => Some(FileId::Structure),
-            2 => Some(FileId::Reverse),
-            3 => Some(FileId::Data),
-            4 => Some(FileId::NodeId),
-            5 => Some(FileId::NodeValue),
+            0 => Some(Self::Node),
+            1 => Some(Self::Structure),
+            2 => Some(Self::Reverse),
+            3 => Some(Self::Data),
+            4 => Some(Self::NodeId),
+            5 => Some(Self::NodeValue),
             _ => None,
         }
     }
@@ -52,15 +53,13 @@ pub enum WalRecord {
 
 impl WalRecord {
     /// Returns the [`FileId`] this record targets.
+    #[must_use]
     pub fn file_id(&self) -> FileId {
         match self {
-            WalRecord::Write { file_id, .. } => *file_id,
-            WalRecord::Zero { file_id, .. } => *file_id,
-            WalRecord::IncreaseFileSize { file_id, .. } => *file_id,
+            Self::Write { file_id, .. } | Self::Zero { file_id, .. } | Self::IncreaseFileSize { file_id, .. }  => *file_id,
         }
     }
 }
-
 
 #[derive(Debug)]
 pub enum WalError{
@@ -101,10 +100,13 @@ const POISON_NUMBER: &[u8] = &0xdead_beef_dead_beef_u64.to_be_bytes();
 
 fn poison_dst(dst: &mut[u8]){
     let n = dst.len().min(8);
-    dst[..n].copy_from_slice(&POISON_NUMBER[..n]);
+    dst.get_mut(..n)
+        .expect("It should be impossible to be out of bound")
+        .copy_from_slice(POISON_NUMBER.get(..n).expect("It should be impossible!"));
 }
 impl WalTransaction {
     /// Creates a new, empty transaction.
+    #[must_use]
     pub fn new() -> Self {
             Self { records: Vec::new(), arena_buf: Vec::with_capacity(INIT_CAP_TRANSACTION), map_writes: BTreeMap::new() }
     }
@@ -136,20 +138,18 @@ impl WalTransaction {
         // The right tail would represent the rest of the block in the right
         let mut right_tail = None;
 
-        if let Some((&(_, start_offset), meta)) = self.map_writes.range_mut(left_range).next_back(){
-            if meta.end > new_offset{
-                if meta.end > new_end_offset{
-                    let delta = meta.end - new_end_offset;
-                    let right_tail_arena_start = meta.arena_offset + meta.arena_len - delta;
-                    let right_tail_arena_len = delta;
-                    right_tail = Some(
-                        ((file_id, new_end_offset),
-                        MapInfo::new(meta.end, right_tail_arena_start, right_tail_arena_len)
-                    ));
-                }
-                meta.end = new_offset;
-                meta.arena_len = new_offset - start_offset;
+        if let Some((&(_, start_offset), meta)) = self.map_writes.range_mut(left_range).next_back() && meta.end > new_offset{
+            if meta.end > new_end_offset{
+                let delta = meta.end - new_end_offset;
+                let right_tail_arena_start = meta.arena_offset + meta.arena_len - delta;
+                let right_tail_arena_len = delta;
+                right_tail = Some(
+                    ((file_id, new_end_offset),
+                    MapInfo::new(meta.end, right_tail_arena_start, right_tail_arena_len)
+                ));
             }
+            meta.end = new_offset;
+            meta.arena_len = new_offset - start_offset;
         }
 
         if let Some((key, meta)) = right_tail{
@@ -207,7 +207,9 @@ impl WalTransaction {
             return Err(WalError::DifferentLengths);
         }
         
-        dst[..len].copy_from_slice(commited);
+        dst.get_mut(..len)
+            .expect("Its guaruantee to exist")
+            .copy_from_slice(commited);
         let mut iterator = self.map_writes.range((file_id, 0) .. (file_id, offset + len as u64));
         while let Some((&(_, start_offet), meta)) = iterator
             .next_back(){
@@ -223,7 +225,9 @@ impl WalTransaction {
             let arena_start = (meta.arena_offset + delta_start) as usize;
             let arena_end = (meta.arena_offset + meta.arena_len - delta_end) as usize;
 
-            dst[(start - offset) as usize .. (end - offset) as usize].copy_from_slice(&self.arena_buf[arena_start .. arena_end]);
+            dst.get_mut((start - offset) as usize .. (end - offset) as usize)
+                .expect("It should be impossible for arena to go out of bound")
+                .copy_from_slice(self.arena_buf.get(arena_start .. arena_end).expect("Logic bug in arena buf"));
         }
         Ok(())
     }
@@ -245,7 +249,7 @@ impl WalTransaction {
     fn calculate_checksum(payload: &[u8]) -> u32 {
         let mut sum = 0u32;
         for &b in payload {
-            sum = sum.wrapping_add(b as u32);
+            sum = sum.wrapping_add(u32::from(b));
         }
         sum
     }
@@ -261,6 +265,7 @@ impl WalTransaction {
     ///   - record count (4 bytes LE)
     ///   - for each record: type (1 byte), file_id (1 byte), fields...
     /// ```
+    #[must_use]
     pub fn serialize(&self) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(b"WALT");
@@ -304,7 +309,7 @@ impl WalTransaction {
     /// This is used during crash recovery: any partially-written
     /// transaction at the tail of the file is silently discarded
     /// because its checksum will not match.
-    pub fn deserialize_all(file: &mut File) -> Result<Vec<WalTransaction>, DbError> {
+    pub fn deserialize_all(file: &mut File) -> Result<Vec<Self>, DbError> {
         file.rewind()?;
         let mut transactions = Vec::new();
         loop {
@@ -330,7 +335,7 @@ impl WalTransaction {
             let mut cursor = 0;
             if cursor + 4 > payload.len() { break; }
             let mut num_records_buf = [0u8; 4];
-            num_records_buf.copy_from_slice(&payload[cursor..cursor+4]);
+            num_records_buf.copy_from_slice(payload.get(cursor..cursor+4).expect("It should be impossible to get outside of payload"));
             cursor += 4;
             let num_records = u32::from_le_bytes(num_records_buf);
             
@@ -338,14 +343,11 @@ impl WalTransaction {
             let mut valid = true;
             for _ in 0..num_records {
                 if cursor + 2 > payload.len() { valid = false; break; }
-                let rec_type = payload[cursor];
+                let rec_type = payload.get(cursor).expect("It should be impossible to get outside of payload");
                 cursor += 1;
-                let file_id_val = payload[cursor];
+                let file_id_val = *payload.get(cursor).expect("It should be impossible to get outside of payload");
                 cursor += 1;
-                let file_id = match FileId::from_u8(file_id_val) {
-                    Some(id) => id,
-                    None => { valid = false; break; }
-                };
+                let Some(file_id) = FileId::from_u8(file_id_val) else { valid = false; break;};
 
                 match rec_type {
                     0 => {

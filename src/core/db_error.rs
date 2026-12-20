@@ -1,4 +1,4 @@
-use std::{fmt, sync::mpsc::{RecvError, SendError}};
+use std::{fmt, sync::{MutexGuard, PoisonError, mpsc::{RecvError, SendError}}};
 
 use crate::storage::disk_storage::{file_manager::{FMRequest, FMResponse}, wal::WalError};
 
@@ -34,6 +34,7 @@ pub enum DbError {
 
     AllocatorError,
     CorruptOffset{offset: u64},
+    MutexLockLost
 }
 
 impl fmt::Display for DbError {
@@ -47,6 +48,7 @@ impl fmt::Display for DbError {
             Self::OutOfBoundIndexing { offset, len } => write!(f, "Tried an out of bound indexing at offset: {offset} and of length: {len}"),
             Self::AllocatorError => write!(f, "The free list inside the allocator is corrupted and couldnt find a chunk of free space"),
             Self::CorruptOffset { offset } => write!(f, "The offset: {offset} couldnt be transformed into usize!"),
+            Self::MutexLockLost => write!(f, "Couldnt lock the mutex when resizing the file!")
         }
     }
 }
@@ -89,6 +91,12 @@ impl From<SendError<FMRequest>> for DbError {
 impl From<SendError<FMResponse>> for DbError {
     fn from(_: SendError<FMResponse>) -> Self{
         Self::WalThreadDead
+    }
+}
+
+impl From<PoisonError<MutexGuard<'_, ()>>> for DbError{
+    fn from(_: PoisonError<MutexGuard<'_, ()>>) -> Self{
+        Self::MutexLockLost
     }
 }
 

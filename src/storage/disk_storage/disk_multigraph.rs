@@ -1074,7 +1074,9 @@ where
         let mut tx = WalTransaction::new();
 
         for chunk in sorted_edges.chunk_by(|a, b| a.0 == b.0) {
-            let source = chunk[0].0;
+            let source = chunk.first()
+                .expect("Impossible to go out of bound!")
+                .0;
             let mut edges_to_remove: Vec<Edge<W>> = chunk.iter().map(|(_, e)| e.clone()).collect();
             
             let mut disk_node = self.get_disk_node(&source).map_err( |e| {
@@ -1112,7 +1114,7 @@ where
 
             if !indices_to_remove.is_empty() {
                 indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
-                for idx in indices_to_remove.iter() {
+                for idx in &indices_to_remove {
                     disk_edges.swap_remove(*idx);
                 }
 
@@ -1331,7 +1333,7 @@ where
 
         // First-time initialization: allocate a reverse edge block for this node
         if check_node_allocated(&disk_node, FileId::Reverse).map_err(|e| { self.poison(); GraphError::from(e) })? {
-            allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &mut superblock, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        }
+            allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &superblock, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        }
 
         // Check if adding this reverse edge would overflow the allocated capacity
         self.write_reverse_edge(&mut disk_node, origin, &mut superblock, Some(&mut tx)).map_err(|e| { self.poison(); GraphError::Db(e) })?;
@@ -1369,7 +1371,7 @@ where
                     GraphError::Db(e)
                 })?);
             if check_node_allocated(&disk_node, FileId::Reverse).map_err(|e| { self.poison(); GraphError::from(e) })? {
-                allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &mut super_block, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+                allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &super_block, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
             }
 
             self.write_reverse_edge(&mut disk_node, source, &mut super_block, Some(&mut tx))
@@ -1487,7 +1489,9 @@ where
         let mut tx = WalTransaction::new();
 
         for chunk in sorted_edges.chunk_by(|a, b| a.0 == b.0) {
-            let source = chunk[0].0;
+            let source = chunk.first()
+                .expect("Impossible to go out of bound!")
+                .0;
             let mut origins_to_remove: Vec<u64> = chunk.iter().map(|&(_, o)| o).collect();
             
             let mut disk_node = self.get_disk_node(&source).map_err(|e| {
@@ -1519,7 +1523,7 @@ where
 
             if !indices_to_remove.is_empty() {
                 indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
-                for idx in indices_to_remove.iter() {
+                for idx in &indices_to_remove {
                     reverse_edges.swap_remove(*idx);
                 }
 

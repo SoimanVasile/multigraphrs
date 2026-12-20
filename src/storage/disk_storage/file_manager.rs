@@ -25,7 +25,7 @@ fn open_file(file_path: &PathBuf) -> Result<File, Error> {
 }
 
 fn initialize_file(file: &File, created: &mut bool) -> Result<(), Error>{
-    if file.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
+    if file.metadata().map_or(0, |m| m.len()) == 0 {
             file.set_len(FILE_INITIAL_SIZE)?;
             *created = true;
     }
@@ -69,14 +69,14 @@ pub struct FMResponse
     status: Result<(), DbError>,
 
     /// The response type given by the requester
-    _type: FMTypeResponse
+    type_r: FMTypeResponse
 }
 
-impl<'a> FMResponse
+impl FMResponse
 {
-    /// A helper function to create a FMResponse easier
-    fn new(_type: FMTypeResponse, status: Result<(), DbError>) -> Self{
-        Self {_type, status}
+    /// A helper function to create a `FMResponse` easier
+    fn new(type_r: FMTypeResponse, status: Result<(), DbError>) -> Self{
+        Self {status, type_r}
     }
 }
 
@@ -85,16 +85,16 @@ impl<'a> FMResponse
 /// channel to be able to responde back
 pub struct FMRequest
 {
-    _type: FMTypeRequest,
+    type_r: FMTypeRequest,
 
     /// This is the Sender which the worker thread will respond to give the status of the operation
     sender: Sender<FMResponse>
 }
 
-impl<'a> FMRequest{
-    /// A helper function that just builds the FMRequest
-    fn new(_type: FMTypeRequest, sender: Sender<FMResponse>) -> Self{
-        Self { _type, sender }
+impl FMRequest{
+    /// A helper function that just builds the `FMRequest`
+    fn new(type_r: FMTypeRequest, sender: Sender<FMResponse>) -> Self{
+        Self { type_r, sender }
     }
 }
 
@@ -116,7 +116,7 @@ impl FileManager{
     /// `file_path` is needed to specify the location of the file to open or create.
     ///
     /// # Errors
-    /// Returns a [`DbError`] (wrapping `std::io::Error`) if file operations (open, metadata, set_len, map_mut) fail.
+    /// Returns a [`DbError`] (wrapping `std::io::Error`) if file operations (`open`, `metadata`, `set_len`, `map_mut`) fail.
     pub fn new(file_path: PathBuf) -> Result<(Self, bool), DbError>{
 
         let mut created = false;
@@ -130,12 +130,12 @@ impl FileManager{
         let (sender, request) = channel();
 
         thread::spawn(move || {
-            file_manager_worker_thread(file_path, thread_mmap, request);
+            file_manager_worker_thread(&file_path, &thread_mmap, &request);
         });
 
             Ok((Self{
                 sender,
-                len: std::sync::atomic::AtomicU64::new(file.metadata().unwrap().len()),
+                len: std::sync::atomic::AtomicU64::new(file.metadata()?.len()),
                 mmap: shared_mmap,
                 resize_lock: std::sync::Mutex::new(()),
             }, created))
@@ -172,9 +172,11 @@ impl FileManager{
     pub fn writing_bytes_to_mmap(&self, start: u64, _end: u64,  bytes: &[u8]) -> Result<(), DbError>{
         let guard = self.mmap.load();
         unsafe {
-            let mut_ptr = guard.as_ptr() as *mut u8;
+            let mut_ptr = guard.as_ptr().cast_mut();
             let mmap_slice = std::slice::from_raw_parts_mut(mut_ptr, guard.len());
-            mmap_slice[start as usize .. start as usize + bytes.len()].copy_from_slice(bytes);
+            mmap_slice.get_mut(start as usize .. start as usize + bytes.len())
+                .expect("Impossible out of bound!")
+                .copy_from_slice(bytes);
         }
         Ok(())
     }
@@ -194,7 +196,7 @@ impl FileManager{
         let bytes: &[u8] = &guard;
 
         let read_bytes = bytes.get(start as usize..end as usize)
-            .ok_or(DbError::OutOfBoundIndexing {offset: start, len: end.saturating_sub(start)})?;
+            .ok_or_else(|| DbError::OutOfBoundIndexing {offset: start, len: end.saturating_sub(start)})?;
         Ok(parser(read_bytes))
     }
 
@@ -204,7 +206,7 @@ impl FileManager{
     /// Returns a [`DbError`] if file metadata cannot be read, resizing fails, or mapping fails.
     pub fn increase_file_size(&self) -> Result<u64, DbError>{
         // Only one thread can resize at a time
-        let _lock = self.resize_lock.lock().unwrap();
+        let _lock = self.resize_lock.lock()?;
 
         let current_len = self.file_len()?;
         let next_length = self.check_next_size(current_len)?;
@@ -219,12 +221,12 @@ impl FileManager{
         
         response.status?;
 
-        match response._type{
+        match response.type_r{
             FMTypeResponse::IncreaseFileSize  => {
                 self.len.store(next_length, std::sync::atomic::Ordering::SeqCst);
                 Ok(next_length)
             },
-            _ => Err(DbError::WalThreadDead),
+            FMTypeResponse::Flush => Err(DbError::WalThreadDead),
         }
     }
 
@@ -266,20 +268,20 @@ impl FileManager{
     }
 }
 
-fn file_manager_worker_thread(file_path: PathBuf, arc_mmap: Arc<ArcSwap<MmapMut>>, rec: Receiver<FMRequest>){
+fn file_manager_worker_thread(file_path: &PathBuf, arc_mmap: &Arc<ArcSwap<MmapMut>>, rec: &Receiver<FMRequest>){
 
-    let Ok(file) = open_file(&file_path) else {return;};
+    let Ok(file) = open_file(file_path) else {return;};
 
     let mut requests: Vec<FMRequest> = Vec::with_capacity(1<<15);
     loop{
         
-        if !get_batch(&mut requests, &rec) {
+        if !get_batch(&mut requests, rec) {
             return;
         }
-        for req in requests.iter_mut(){
-            match req._type{
-                FMTypeRequest::IncreaseFileSize(length) => if increase_file_size_req(&arc_mmap, &req, &file, length).is_err() { return; },
-                FMTypeRequest::Flush => if flush_req(&arc_mmap, &req).is_err() { return; }
+        for req in &mut requests{
+            match req.type_r{
+                FMTypeRequest::IncreaseFileSize(length) => if increase_file_size_req(arc_mmap, req, &file, length).is_err() { return; },
+                FMTypeRequest::Flush => if flush_req(arc_mmap, req).is_err() { return; }
             }
         }
     }
@@ -308,16 +310,15 @@ fn increase_file_size_req(arc_mmap: &ArcSwap<MmapMut>, req: &FMRequest, file: &F
     };
 
     let mut status = Ok(());
-    if let Err(e) = status_mmap{
-        status = Err(DbError::Io(e))
-    } else{
-        let new_mmap = Arc::new(status_mmap.unwrap());
-        arc_mmap.swap(new_mmap);
+    match status_mmap{
+        Err(e) => status = Err(DbError::Io(e)),
+        Ok(status) => {let new_mmap = Arc::new(status);
+                arc_mmap.swap(new_mmap);}
     }
 
 
-    let _type = FMTypeResponse::IncreaseFileSize;
-    let response = FMResponse::new(_type, status);
+    let type_r = FMTypeResponse::IncreaseFileSize;
+    let response = FMResponse::new(type_r, status);
     Ok(req.sender.send(response)?)
 }
 
