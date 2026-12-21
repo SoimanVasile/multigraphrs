@@ -1,5 +1,6 @@
 use crate::storage::disk_storage::from_disk_bytes::FromDiskBytes;
 use crate::storage::disk_storage::from_disk_bytes::AsDiskBytes;
+use std::fmt::Debug;
 use std::hash::Hash;
 
 use crate::strategies::direction_strategy::DirectionStrategy;
@@ -24,7 +25,8 @@ where
     K: Clone + Eq + Hash + AsDiskBytes + FromDiskBytes,
     W: Clone + PartialEq + AsDiskBytes + FromDiskBytes,
     S: DirectionStrategy<K, W>,
-    B: StorageBackend<K, W>
+    B: StorageBackend<K, W>,
+    <B as StorageBackend<K, W>>::Error: Debug,
 {
     type Item = (K, Vec<EdgeView<K, W>>);
     
@@ -53,7 +55,7 @@ where
         let edges = self
             .graph
             .adjacency_list
-            .get_edges(&current)
+            .get_edges(&current).unwrap()
             .filter_map(|e| {
                 let target = self
                     .graph

@@ -137,7 +137,7 @@ where
     /// Returns a [`GraphError`] if a storage operation fails.
     fn remove_node<S: StorageBackend<K, W>>(graph: &mut S, node_id: u64) -> Result<(), GraphError>
     where GraphError: From<S::Error> {
-        let edges: Vec<Edge<W>> = graph.get_edges(&node_id).collect();
+        let edges: Vec<Edge<W>> = graph.get_edges(&node_id)?.collect();
         for edge in edges {
             graph.remove_edge_by_target(&edge.get_target(), &node_id)?;
         }

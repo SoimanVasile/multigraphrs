@@ -142,7 +142,7 @@ where
         graph.clear_reverse_edges(&node_id)?;
 
         // 2. Remove outgoing edges: clean up reverse lists of our targets
-        let outgoing: Vec<Edge<W>> = graph.get_edges(&node_id).collect();
+        let outgoing: Vec<Edge<W>> = graph.get_edges(&node_id)?.collect();
         for edge in outgoing {
             graph.remove_reverse_edge(&edge.get_target(), &node_id)?;
         }

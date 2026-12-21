@@ -242,7 +242,7 @@ where
             return Err(GraphError::NodeNotFound);
         };
 
-        let neighbours = self.adjacency_list.get_edges(&source_hashed);
+        let neighbours = self.adjacency_list.get_edges(&source_hashed)?;
 
         Ok(neighbours.flat_map(|edge| {
             let Some(target) = self.adjacency_list.reverse_hashing_get_node_data(edge.target)? else {

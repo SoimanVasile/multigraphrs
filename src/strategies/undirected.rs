@@ -135,7 +135,7 @@ where
     fn remove_node<S: StorageBackend<K, u32>>(graph: &mut S, node_id: u64) -> Result<(), GraphError>
     where GraphError: From<S::Error> {
         // Collect outgoing edges first (tells us exactly who has edges back to us)
-        let edges: Vec<Edge<u32>> = graph.get_edges(&node_id).collect();
+        let edges: Vec<Edge<u32>> = graph.get_edges(&node_id)?.collect();
         for edge in edges {
             // Remove the reverse edge from each neighbor's list
             graph.remove_edge_by_target(&edge.get_target(), &node_id)?;

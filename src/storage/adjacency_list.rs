@@ -140,8 +140,8 @@ where
     ///
     /// # Panics
     /// Panics if the `node` index is out of bounds.
-    fn get_edges<'a>(&self, node: &u64) -> Self::EdgeIter<'a> where W: 'a, K: 'a{
-        self.adjacency_list[*node as usize].clone().into_iter()
+    fn get_edges<'a>(&self, node: &u64) -> Result<Self::EdgeIter<'a>, Self::Error> where W: 'a, K: 'a{
+        Ok(self.adjacency_list[*node as usize].clone().into_iter())
     }
 
     /// Removes a specific edge from a given node based on target and weight match, updating the edge count.

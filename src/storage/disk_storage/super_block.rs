@@ -41,7 +41,7 @@ pub struct SuperBlockRaw {
     pub header_weight_data: [u64; NUMBER_OF_WEIGHT_BUCKETS],
 
     /// Reserved padding to ensure the superblock is exactly 1024 bytes.
-    pub _padding: [u8; 832],
+    pub padding: [u8; 832],
 }
 
 unsafe impl Pod for SuperBlockRaw {}
@@ -87,7 +87,7 @@ pub struct SuperBlock {
     pub header_weight_data: [AtomicU64; NUMBER_OF_WEIGHT_BUCKETS],
 
     /// Reserved padding to ensure the superblock is exactly 1024 bytes.
-    pub _padding: [u8; 832],
+    pub padding: [u8; 832],
 }
 
 // Compile-time assertion that SuperBlock has the exact same layout size
@@ -103,6 +103,7 @@ impl Default for SuperBlock {
 impl SuperBlock {
     /// Creates a new `SuperBlock` with the `"MGRF"` magic number, version `1`,
     /// counters set to 0, and all free lists initialized to `u64::MAX` (empty).
+    #[must_use]
     pub fn new() -> Self {
         Self {
             magic_number: u32::from_le_bytes(*b"MGRF"),
@@ -120,7 +121,7 @@ impl SuperBlock {
             header_reverse_structure: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
             header_weight_data: std::array::from_fn(|_| AtomicU64::new(u64::MAX)),
 
-            _padding: [0; 832],
+            padding: [0; 832],
         }
     }
 
@@ -128,17 +129,20 @@ impl SuperBlock {
     pub fn to_raw(&self) -> SuperBlockRaw {
         let mut header_structure = [0u64; NUMBER_OF_BUCKETS];
         for (i, h) in self.header_structure.iter().enumerate() {
-            header_structure[i] = h.load(Ordering::Acquire);
+            *header_structure.get_mut(i).
+                expect("Fatal: mismatch between raw superblock and superblock") = h.load(Ordering::Acquire);
         }
 
         let mut header_reverse_structure = [0u64; NUMBER_OF_BUCKETS];
         for (i, h) in self.header_reverse_structure.iter().enumerate() {
-            header_reverse_structure[i] = h.load(Ordering::Acquire);
+            *header_reverse_structure.get_mut(i).
+                expect("Fatal: mismatch between raw superblock and superblock") = h.load(Ordering::Acquire);
         }
 
         let mut header_weight_data = [0u64; NUMBER_OF_WEIGHT_BUCKETS];
         for (i, h) in self.header_weight_data.iter().enumerate() {
-            header_weight_data[i] = h.load(Ordering::Acquire);
+            *header_weight_data.get_mut(i).
+                expect("Fatal: mismatch between raw superblock and superblock") = h.load(Ordering::Acquire);
         }
 
         SuperBlockRaw {
@@ -153,11 +157,12 @@ impl SuperBlock {
             header_structure,
             header_reverse_structure,
             header_weight_data,
-            _padding: self._padding,
+            padding: self.padding,
         }
     }
 
     /// Reconstructs an in-memory `SuperBlock` from a raw snapshot.
+    #[must_use]
     pub fn from_raw(raw: SuperBlockRaw) -> Self {
         Self {
             magic_number: raw.magic_number,
@@ -168,10 +173,16 @@ impl SuperBlock {
             next_data_free_block: AtomicU64::new(raw.next_data_free_block),
             next_reverse_structure_free_block: AtomicU64::new(raw.next_reverse_structure_free_block),
             head_linked_list_node: AtomicU64::new(raw.head_linked_list_node),
-            header_structure: std::array::from_fn(|i| AtomicU64::new(raw.header_structure[i])),
-            header_reverse_structure: std::array::from_fn(|i| AtomicU64::new(raw.header_reverse_structure[i])),
-            header_weight_data: std::array::from_fn(|i| AtomicU64::new(raw.header_weight_data[i])),
-            _padding: raw._padding,
+            header_structure: std::array::from_fn(
+                |i| AtomicU64::new(*raw.header_structure.
+                    get(i).expect("Fatal: mismatch between superblock and raw superblock"))),
+            header_reverse_structure: std::array::from_fn(
+                |i| AtomicU64::new(*raw.header_reverse_structure.
+                    get(i).expect("Fatal: mismatch between superblock and raw superblock"))),
+            header_weight_data: std::array::from_fn(
+                |i| AtomicU64::new(*raw.header_weight_data.
+                    get(i).expect("Fatal: mismatch between superblock and raw superblock"))),
+            padding: raw.padding,
         }
     }
 
@@ -268,50 +279,68 @@ impl SuperBlock {
     // --- Segregated Free-List Headers: structure.bin ---
 
     /// Returns the `i`-th header value for `structure.bin`.
+    #[inline]
     pub fn get_ith_header_structure(&self, i: u64) -> u64 {
-        self.header_structure[i as usize].load(Ordering::Acquire)
+        self.header_structure.
+            get(i as usize).
+            map_or(u64::MAX, |value| value.load(Ordering::Acquire))
     }
 
     /// Sets the `i`-th header value for `structure.bin`.
     pub fn set_new_header_structure(&self, index: u64, next_id: u64) {
-        self.header_structure[index as usize].store(next_id, Ordering::Release);
+        if let Some(value) = self.header_structure.get(index as usize){
+            value.store(next_id, Ordering::Release);
+        }
     }
 
     /// Compatibility wrapper for `set_new_header_structure`.
-    pub fn next_header_structure(&self, index: &u64, next_id: &u64) {
-        self.set_new_header_structure(*index, *next_id);
+    #[inline]
+    pub fn next_header_structure(&self, index: u64, next_id: u64) {
+        self.set_new_header_structure(index, next_id);
     }
 
     // --- Segregated Free-List Headers: reverse_structure.bin ---
 
     /// Returns the `i`-th header value for `reverse_structure.bin`.
+    #[inline]
     pub fn get_ith_header_reverse_structure(&self, i: u64) -> u64 {
-        self.header_reverse_structure[i as usize].load(Ordering::Acquire)
+        self.header_reverse_structure.
+            get(i as usize).
+            map_or(u64::MAX, |value| value.load(Ordering::Acquire))
     }
 
     /// Sets the `i`-th header value for `reverse_structure.bin`.
+    #[inline]
     pub fn set_new_header_reverse_structure(&self, index: u64, next_id: u64) {
-        self.header_reverse_structure[index as usize].store(next_id, Ordering::Release);
+        if let Some(value) = self.header_reverse_structure.get(index as usize){
+            value.store(next_id, Ordering::Release);
+        }
     }
 
     /// Compatibility wrapper for `set_new_header_reverse_structure`.
-    pub fn next_header_reverse_structure(&self, index: &u64, next_id: &u64) {
-        self.set_new_header_reverse_structure(*index, *next_id);
+    pub fn next_header_reverse_structure(&self, index: u64, next_id: u64) {
+        self.set_new_header_reverse_structure(index, next_id);
     }
 
     // --- Segregated Free-List Headers: data.bin ---
 
     /// Returns the `i`-th header value for `data.bin`.
+    #[inline]
     pub fn get_ith_header_weight_data(&self, i: u64) -> u64 {
-        self.header_weight_data[i as usize].load(Ordering::Acquire)
+        self.header_weight_data.get(i as usize).map_or(u64::MAX, |value| value.load(Ordering::Acquire))
     }
 
     /// Sets the `i`-th header value for `data.bin`.
+    /// If the index doesnt exist, it doesnt do anything
+    #[inline]
     pub fn set_new_header_weight_data(&self, index: u64, next_id: u64) {
-        self.header_weight_data[index as usize].store(next_id, Ordering::Release);
+        if let Some(value) = self.header_weight_data.get(index as usize) {
+            value.store(next_id, Ordering::Release);
+        }
     }
 
     /// Compatibility wrapper for `set_new_header_weight_data`.
+    #[inline]
     pub fn next_header_weight_data(&self, index: &u64, next_id: &u64) {
         self.set_new_header_weight_data(*index, *next_id);
     }

@@ -73,7 +73,7 @@ where
     ///
     /// # Panics
     /// Panics if `node` is out of bounds.
-    fn get_edges<'a>(&'a self, node: &u64) -> Self::EdgeIter<'a> where W: 'a, K: 'a;
+    fn get_edges<'a>(&'a self, node: &u64) -> Result<Self::EdgeIter<'a>, Self::Error> where W: 'a, K: 'a;
 
     /// Removes the first edge from `source` which the target and weight match.
     ///
@@ -81,7 +81,7 @@ where
     /// * `source` - The source node ID from which to remove the edge.
     /// * `edge` - The edge containing the target and weight to match for removal.
     ///
-    /// # Errors
+    /// # Errors)
     /// Returns a [`Self::Error::EdgeDoesntExist`] if the edge doesn't exist, or another [`Self::Error`] on backend failure.
     ///
     /// # Panics
