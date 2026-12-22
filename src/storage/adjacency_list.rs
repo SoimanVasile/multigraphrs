@@ -52,8 +52,8 @@ where
     ///
     /// # Panics
     /// Panics if `source` is out of bounds (`source` >= `adjacency_list.len()`).
-    pub fn get_edges_ref(&self, source: u64) -> &Vec<Edge<W>> {
-        &self.adjacency_list[source as usize]
+    pub fn get_edges_ref(&self, source: u64) -> Option<&Vec<Edge<W>>> {
+        self.adjacency_list.get(source as usize)
     }
 }
 
@@ -222,14 +222,19 @@ where
     }
 
     fn clear_node_edges(&mut self, node: &u64) -> Result<(), GraphError> {
-        let count = self.adjacency_list[*node as usize].len();
+        let Some(edges) = self.adjacency_list.get(*node as usize) else {return Err(GraphError::NodeNotFound);};
+        let count = edges.len();
         self.number_of_edges -= count;
-        self.adjacency_list[*node as usize].clear();
-        Ok(())
+        if let Some(edges) = self.adjacency_list.get_mut(*node as usize){
+            edges.clear();
+            Ok(())
+        } else {
+            Err(GraphError::NodeNotFound)
+        }
     }
 
     fn remove_edge_by_target(&mut self, source: &u64, target: &u64) -> Result<(), GraphError> {
-        let list = &mut self.adjacency_list[*source as usize];
+        let Some(list) = &mut self.adjacency_list.get_mut(*source as usize) else { return Err(GraphError::NodeNotFound);};
         if let Some(pos) = list.iter().position(|e| e.get_target() == *target) {
             list.swap_remove(pos);
             self.number_of_edges -= 1;
@@ -238,28 +243,40 @@ where
     }
 
     fn add_reverse_edge(&mut self, source: &u64, origin: &u64) -> Result<(), GraphError> {
-        self.reverse_adjacency_list[*source as usize].push(*origin);
-        Ok(())
+        if let Some(edges) = self.reverse_adjacency_list.get_mut(*source as usize){
+            edges.push(*origin);
+            Ok(())
+        } else {
+            Err(GraphError::NodeNotFound)
+        }
     }
 
     fn bulk_add_reverse_edge(&mut self, edges: &[(u64, u64, W)]) -> Result<(), GraphError> {
         for (source, target, _) in edges{
-            self.reverse_adjacency_list[*target as usize].push(*source);
+            if let Some(reverse_edges) = self.reverse_adjacency_list.get_mut(*target as usize){
+                reverse_edges.push(*source);
+            }
         }
         Ok(())
     }
 
     fn get_reverse_edges(&self, node: &u64) -> Result<Vec<u64>, GraphError> {
-        Ok(self.reverse_adjacency_list[*node as usize].clone())
+        if let Some(edges) = self.reverse_adjacency_list.get(*node as usize){
+            Ok(edges.clone())
+        } else {
+            Err(GraphError::NodeNotFound)
+        }
     }
 
     fn clear_reverse_edges(&mut self, node: &u64) -> Result<(), GraphError> {
-        self.reverse_adjacency_list[*node as usize].clear();
-        Ok(())
+        self.reverse_adjacency_list.
+            get_mut(*node as usize).
+            map_or(Err(GraphError::NodeNotFound),
+                |value| {value.clear(); Ok(())})
     }
 
     fn remove_reverse_edge(&mut self, source: &u64, origin: &u64) -> Result<(), GraphError> {
-        let list = &mut self.reverse_adjacency_list[*source as usize];
+        let Some(list) = &mut self.reverse_adjacency_list.get_mut(*source as usize) else { return Err(GraphError::NodeNotFound)};
         if let Some(pos) = list.iter().position(|&id| id == *origin) {
             list.swap_remove(pos);
         }
@@ -276,8 +293,11 @@ where
     fn free_node_id(&mut self, node_id: &u64) -> Result<(), GraphError> {
         self.number_of_nodes -= 1;
         self.removed_ids.push_back(*node_id);
-        self.adjacency_list[*node_id as usize].clear();
-        Ok(())
+        self.adjacency_list.
+            get_mut(*node_id as usize).
+            map_or(Err(GraphError::NodeNotFound),
+                |value| {value.clear(); Ok(())}
+            )
     }
     
     fn hashed_nodes_contains_key(&self, key: &K) -> Result<bool, GraphError> {
