@@ -1166,7 +1166,8 @@ where
     ///
     /// # Panics
     /// Panics on file I/O or WAL commit failure.
-    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<Edge<W>, GraphError>
+    /// #TODO I need to make this function to remove all the edges that respect the func
+    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<(), GraphError>
         where
            F: Fn(&Edge<W>, &Edge<W>) -> bool {
         self.check_poisoned()?;
@@ -1176,7 +1177,7 @@ where
             GraphError::Db(e)
         })?;
 
-        if let Some((idk, found_edge)) = edges.enumerate().find(|(_,e)| func(e, edge)){
+        if let Some((idk, _)) = edges.enumerate().find(|(_,e)| func(e, edge)){
             let mut disk_node: DiskNode = self.get_disk_node(source).map_err(|e| {
                 self.poison();
                 GraphError::Db(e)
@@ -1188,7 +1189,7 @@ where
             self.commit_and_flush(&tx)
                 .map_err(|e| { self.poison(); GraphError::from(e) })?;
             self.apply_wal_transaction(&tx)?;
-            return Ok(found_edge);
+            return Ok(());
         }
         Err(GraphError::EdgeDoesntExist)
     }

@@ -112,7 +112,7 @@ where
     ///
     /// # Panics
     /// Panics if `source` is out of bounds.
-    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<Edge<W>, Self::Error>
+    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<(), Self::Error>
     where
         F: Fn(&Edge<W>, &Edge<W>) -> bool;
 

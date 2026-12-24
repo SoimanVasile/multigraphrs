@@ -55,7 +55,8 @@ where
         let edges = self
             .graph
             .adjacency_list
-            .get_edges(&current).unwrap()
+            //#TODO
+            .get_edges(&current).expect("#TODO")
             .filter_map(|e| {
                 let target = self
                     .graph

@@ -5,6 +5,7 @@ use crate::storage::disk_storage::from_disk_bytes::FromDiskBytes;
 use crate::storage::disk_storage::from_disk_bytes::AsDiskBytes;
 use std::collections::VecDeque;
 use std::hash::Hash;
+use std::vec::IntoIter;
 
 use crate::core::edge::Edge;
 use crate::storage::storage_backend::StorageBackend;
@@ -19,8 +20,8 @@ where
     K: Clone + Eq + Hash + AsDiskBytes + FromDiskBytes,
 {
     adjacency_list: Vec<Vec<Edge<W>>>,
-    /// Tracks incoming edges: reverse_adjacency_list[node] = list of nodes that have edges TO this node.
-    /// Used by directed strategies for O(degree) remove_node.
+    /// Tracks incoming edges: `reverse_adjacency_list`[node] = list of nodes that have edges TO this node.
+    /// Used by directed strategies for O(degree) `remove_node`.
     reverse_adjacency_list: Vec<Vec<u64>>,
     number_of_nodes: usize,
     number_of_edges: usize,
@@ -34,6 +35,7 @@ where
     K: Clone + Eq + Hash + AsDiskBytes + FromDiskBytes,
 {
     /// Creates a new, empty `RamStorage` with no pre-allocated capacity.
+    #[must_use]
     pub fn new() -> Self {
         Self {
             adjacency_list: Vec::new(),
@@ -52,6 +54,7 @@ where
     ///
     /// # Panics
     /// Panics if `source` is out of bounds (`source` >= `adjacency_list.len()`).
+    #[must_use]
     pub fn get_edges_ref(&self, source: u64) -> Option<&Vec<Edge<W>>> {
         self.adjacency_list.get(source as usize)
     }
@@ -75,7 +78,7 @@ where
     /// Panics if the `node` index is out of bounds.
     fn add_edge_to_node(&mut self, node: &u64, edge: &Edge<W>) -> Result<(), GraphError> {
         self.number_of_edges+=1;
-        self.adjacency_list[*node as usize].push(edge.clone());
+        self.adjacency_list.get_mut(*node as usize).ok_or(GraphError::NodeNotFound)?.push(edge.clone());
         Ok(())
     }
 
@@ -88,7 +91,7 @@ where
     /// Panics if any of the target node indices are out of bounds.
     fn bulk_add_edge_to_node(&mut self, edges: &[(u64, Edge<W>)]) -> Result<(), GraphError> {
         for (source, edge) in edges{
-            self.adjacency_list[*source as usize].push(edge.clone());
+            self.adjacency_list.get_mut(*source as usize).ok_or(GraphError::NodeNotFound)?.push(edge.clone());
         }
         self.number_of_edges += edges.len();
         Ok(())
@@ -105,7 +108,7 @@ where
             return Ok((self.number_of_nodes-1) as u64);
         }
 
-        let id = self.removed_ids.pop_front().unwrap();
+        let id = self.removed_ids.pop_front().ok_or(GraphError::NodeNotFound)?;
 
         Ok(id)
     }
@@ -130,7 +133,7 @@ where
     /// # Panics
     /// Panics if the `node` index is out of bounds.
     fn node_len(&self, node: &u64) -> Result<usize, GraphError>{
-        Ok(self.adjacency_list[*node as usize].len())
+        Ok(self.adjacency_list.get(*node as usize).ok_or(GraphError::NodeNotFound)?.len())
     }
 
     /// Returns an iterator over the edges of a specific node.
@@ -141,7 +144,11 @@ where
     /// # Panics
     /// Panics if the `node` index is out of bounds.
     fn get_edges<'a>(&self, node: &u64) -> Result<Self::EdgeIter<'a>, Self::Error> where W: 'a, K: 'a{
-        Ok(self.adjacency_list[*node as usize].clone().into_iter())
+        Ok(self.adjacency_list.
+            get(*node as usize).
+            ok_or(GraphError::NodeNotFound)?.
+            clone().
+            into_iter())
     }
 
     /// Removes a specific edge from a given node based on target and weight match, updating the edge count.
@@ -168,19 +175,14 @@ where
         }
     }
 
-    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<Edge<W>, GraphError>
+    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<(), GraphError>
     where
         F: Fn(&Edge<W>, &Edge<W>) -> bool
     {
-        let index = self.adjacency_list[*source as usize]
-            .iter()
-            .position(|e| func(edge, e));
-        if let Some(i) = index {
-            self.number_of_edges-=1;
-            Ok(self.adjacency_list[*source as usize].swap_remove(i))
-        } else {
-            Err(GraphError::EdgeDoesntExist)
-        }
+        self.adjacency_list
+            .get_mut(*source as usize).ok_or(GraphError::NodeNotFound)?
+            .retain(|e| {!func(e, edge)});
+        Ok(())
     }
 
     fn bulk_remove_edge(&mut self, edges: &[(u64, Edge<W>)]) -> Result<(), GraphError> {
@@ -202,10 +204,8 @@ where
     /// # Panics
     /// Panics if the `source` index is out of bounds.
     fn contains_edge(&self, source: &u64, target: &u64) ->Result<Edge<W>, GraphError>{
-        match self.adjacency_list[*source as usize].iter().position(|e| e.get_target() == *target) {
-            Some(t) => Ok(self.adjacency_list[*source as usize][t].clone()),
-            None => Err(GraphError::EdgeDoesntExist),
-        }
+        let mut edges: IntoIter<Edge<W>> = self.get_edges(source)?;
+        edges.find(|e| e.get_target() == *target).ok_or(GraphError::EdgeDoesntExist)
     }
 
     fn node_count(&self) -> Result<usize, GraphError> {
@@ -225,12 +225,12 @@ where
         let Some(edges) = self.adjacency_list.get(*node as usize) else {return Err(GraphError::NodeNotFound);};
         let count = edges.len();
         self.number_of_edges -= count;
-        if let Some(edges) = self.adjacency_list.get_mut(*node as usize){
-            edges.clear();
-            Ok(())
-        } else {
-            Err(GraphError::NodeNotFound)
-        }
+
+        self.adjacency_list.
+            get_mut(*node as usize).
+            map_or(Err(GraphError::NodeNotFound),
+                |edges| {edges.clear(); Ok(())}
+            )
     }
 
     fn remove_edge_by_target(&mut self, source: &u64, target: &u64) -> Result<(), GraphError> {
@@ -243,12 +243,12 @@ where
     }
 
     fn add_reverse_edge(&mut self, source: &u64, origin: &u64) -> Result<(), GraphError> {
-        if let Some(edges) = self.reverse_adjacency_list.get_mut(*source as usize){
-            edges.push(*origin);
-            Ok(())
-        } else {
-            Err(GraphError::NodeNotFound)
-        }
+        self.reverse_adjacency_list.
+            get_mut(*source as usize).
+            map_or(Err(GraphError::NodeNotFound),
+            |edges| 
+                {edges.push(*origin); Ok(())}
+            )
     }
 
     fn bulk_add_reverse_edge(&mut self, edges: &[(u64, u64, W)]) -> Result<(), GraphError> {
@@ -261,11 +261,9 @@ where
     }
 
     fn get_reverse_edges(&self, node: &u64) -> Result<Vec<u64>, GraphError> {
-        if let Some(edges) = self.reverse_adjacency_list.get(*node as usize){
-            Ok(edges.clone())
-        } else {
-            Err(GraphError::NodeNotFound)
-        }
+        self.reverse_adjacency_list.
+            get(*node as usize).
+            map_or( Err(GraphError::NodeNotFound), |value| Ok(value.clone()))
     }
 
     fn clear_reverse_edges(&mut self, node: &u64) -> Result<(), GraphError> {
