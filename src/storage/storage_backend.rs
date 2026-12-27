@@ -73,7 +73,7 @@ where
     ///
     /// # Panics
     /// Panics if `node` is out of bounds.
-    fn get_edges<'a>(&'a self, node: &u64) -> Self::EdgeIter<'a> where W: 'a, K: 'a;
+    fn get_edges<'a>(&'a self, node: &u64) -> Result<Self::EdgeIter<'a>, Self::Error> where W: 'a, K: 'a;
 
     /// Removes the first edge from `source` which the target and weight match.
     ///
@@ -81,7 +81,7 @@ where
     /// * `source` - The source node ID from which to remove the edge.
     /// * `edge` - The edge containing the target and weight to match for removal.
     ///
-    /// # Errors
+    /// # Errors)
     /// Returns a [`Self::Error::EdgeDoesntExist`] if the edge doesn't exist, or another [`Self::Error`] on backend failure.
     ///
     /// # Panics
@@ -112,7 +112,7 @@ where
     ///
     /// # Panics
     /// Panics if `source` is out of bounds.
-    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<Edge<W>, Self::Error>
+    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<(), Self::Error>
     where
         F: Fn(&Edge<W>, &Edge<W>) -> bool;
 
@@ -257,7 +257,7 @@ where
 
     fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, Self::Error>;
 
-    fn reverse_hashing_get_node_data(&self, id: u64) -> Option<K>;
+    fn reverse_hashing_get_node_data(&self, id: u64) -> Result<Option<K>, Self::Error>;
 
     fn hashed_nodes_bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), Self::Error>;
 }

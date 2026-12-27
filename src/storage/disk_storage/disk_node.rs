@@ -1,3 +1,5 @@
+use std::ptr::from_ref;
+
 use bytemuck::Pod;
 use bytemuck::Zeroable;
 use crate::storage::disk_storage::disk_edge::DiskEdge;
@@ -37,20 +39,26 @@ impl DiskNode{
     /// `node_idx` provides the zero-based node index needed for position calculations.
     /// `list_edges_offset` provides the byte offset of the forward edge block in `structure.bin`.
     /// `list_reverse_edges_offset` provides the byte offset of the reverse edge block in `reverse_structure.bin`.
+    #[must_use]
     pub fn new(node_idx: u64, list_edges_offset: u64,list_reverse_edges_offset: u64) -> Self{
         Self { sequence: 0, node_idx, list_edges_offset, number_of_edges: 0, list_reverse_edges_offset, number_of_reverse_edges: 0, capacity: DISK_NODE_INITIAL_CAPACITY, reverse_capacity: DISK_NODE_INITIAL_CAPACITY}   
     }
     /// Returns the byte offset of this node's forward edge block.
+    #[must_use]
     pub fn get_edge_offset(&self) -> u64{
         self.list_edges_offset
     }
 
     /// Returns the capacity of the forward edge block.
+    #[must_use]
+    #[inline]
     pub fn get_capacity(&self) -> u64{
         self.capacity
     }
 
     /// Returns the number of forward edges for this node.
+    #[must_use]
+    #[inline]
     pub fn get_number_of_edges(&self) -> u64{
         self.number_of_edges
     }
@@ -61,27 +69,31 @@ impl DiskNode{
     /// # Safety
     /// Uses `unsafe` pointer casting. This is sound because `DiskNode` is
     /// `#[repr(C)]` and derives `Pod`.
+    #[must_use]
     pub fn convert_to_bytes(&self) -> &[u8]{
         unsafe{
-            std::slice::from_raw_parts(self as *const DiskNode as *const u8, std::mem::size_of::<DiskNode>())
+            std::slice::from_raw_parts(from_ref::<Self>(self).cast::<u8>(), std::mem::size_of::<Self>())
         }
     }
 
     /// Verifies if the node has enough capacity to add another forward edge.
+    #[must_use]
     pub fn verify_enough_capacity(&self) -> bool{
         self.capacity >= (self.number_of_edges + 1) * size_of::<DiskEdge>() as u64 
     }
 
     /// Verifies if the node has enough reverse capacity to add another reverse edge.
+    #[must_use]
     pub fn verify_enough_reverse_capacity(&self) -> bool{
         self.reverse_capacity >= (self.number_of_reverse_edges + 1) * size_of::<u64>() as u64
     }
 
-    /// Returns a reference to the sequence as an AtomicU64, allowing atomic operations
+    /// Returns a reference to the sequence as an `AtomicU64`, allowing atomic operations
     /// directly on the memory-mapped file.
+    #[must_use]
     pub fn sequence_atomic(&self) -> &std::sync::atomic::AtomicU64 {
         unsafe {
-            &*( (&self.sequence) as *const u64 as *const std::sync::atomic::AtomicU64 )
+            &*( (&raw const self.sequence).cast::<std::sync::atomic::AtomicU64>() )
         }
     }
 
@@ -90,7 +102,7 @@ impl DiskNode{
         let atomic_seq = self.sequence_atomic();
         let mut current_seq = atomic_seq.load(std::sync::atomic::Ordering::Relaxed);
         loop {
-            if current_seq % 2 != 0 {
+            if !current_seq.is_multiple_of(2) {
                 std::hint::spin_loop();
                 current_seq = atomic_seq.load(std::sync::atomic::Ordering::Relaxed);
                 continue;

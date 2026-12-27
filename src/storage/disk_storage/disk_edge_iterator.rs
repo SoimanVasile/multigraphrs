@@ -36,11 +36,11 @@ where
     /// * `mmap_ref` - Provides access to the memory-mapped files needed for reading structure and weight data.
     /// * `offset` - Determines where in `structure.bin` the iteration should begin.
     /// * `number_of_edges` - Specifies the exact number of edges to read before iteration stops.
-    pub fn new(mmap_ref: &'a DiskStorage<K, W>, offset: &u64, number_of_edges: &u64) -> DiskEdgeIterator<'a, K, W>{
+    pub fn new(mmap_ref: &'a DiskStorage<K, W>, offset: &u64, number_of_edges: &u64) -> Self{
         DiskEdgeIterator{mmap_ref, current_offset: *offset, edges_left: *number_of_edges}
     }
 }
-impl<'a, K, W> Iterator for DiskEdgeIterator<'a, K, W>
+impl<K, W> Iterator for DiskEdgeIterator<'_, K, W>
 where
     W: Clone + PartialEq + FromDiskBytes + AsDiskBytes,
     K: Clone + Eq + Hash + FromDiskBytes + AsDiskBytes,
@@ -99,11 +99,11 @@ where
     /// * `mmap_ref` - Provides access to the memory-mapped files needed for reading reverse structure data.
     /// * `offset` - Determines where in `reverse_structure.bin` the iteration should begin.
     /// * `number_of_edges` - Specifies the exact number of reverse entries to read before iteration stops.
-    pub fn new(mmap_ref: &'a DiskStorage<K, W>, offset: &u64, number_of_edges: &u64) -> DiskReverseEdgeIterator<'a, K, W>{
+    pub fn new(mmap_ref: &'a DiskStorage<K, W>, offset: &u64, number_of_edges: &u64) -> Self{
         DiskReverseEdgeIterator{mmap_ref, current_offset: *offset, edges_left: *number_of_edges}
     }
 }
-impl<'a, K, W> Iterator for DiskReverseEdgeIterator<'a, K, W>
+impl<K, W> Iterator for DiskReverseEdgeIterator<'_, K, W>
 where
     W: Clone + PartialEq + FromDiskBytes + AsDiskBytes,
     K: Clone + Eq + Hash + FromDiskBytes + AsDiskBytes,

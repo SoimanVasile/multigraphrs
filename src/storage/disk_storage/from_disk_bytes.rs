@@ -22,7 +22,8 @@ pub trait FromDiskBytes {
 /// Panics (via `unwrap`) if the bytes are not valid UTF-8.
 impl FromDiskBytes for String{
     fn from_bytes(bytes: &[u8]) -> Self {
-        std::str::from_utf8(bytes).unwrap().to_string()
+        // std::str::from_utf8_unchecked(bytes).to_string()
+        std::str::from_utf8(bytes).expect("Fatal: Corrupted disk read! Byte slice length mismatch!").to_string()
     }
 }
 

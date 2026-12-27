@@ -122,7 +122,7 @@ where
         Ok(result)
     }
 
-    /// Removes a node and all connected edges. O(degree_in + degree_out).
+    /// Removes a node and all connected edges. `O(degree_in + degree_out`).
     ///
     /// Uses the reverse adjacency list to efficiently find and remove all
     /// incoming edges without scanning the entire graph.
@@ -142,7 +142,7 @@ where
         graph.clear_reverse_edges(&node_id)?;
 
         // 2. Remove outgoing edges: clean up reverse lists of our targets
-        let outgoing: Vec<Edge<W>> = graph.get_edges(&node_id).collect();
+        let outgoing: Vec<Edge<W>> = graph.get_edges(&node_id)?.collect();
         for edge in outgoing {
             graph.remove_reverse_edge(&edge.get_target(), &node_id)?;
         }

@@ -1,6 +1,8 @@
 use crate::dictionary::dictionary_strategy::DictionaryStrategy;
 use crate::dictionary::disk_dictionary::DiskDictionary;
+use crate::storage::disk_storage::allocator::Deallocate;
 use crate::storage::disk_storage::from_disk_bytes::AsDiskBytes;
+use crate::storage::disk_storage::super_block::SuperBlockRaw;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::marker::PhantomData;
@@ -26,29 +28,26 @@ const SUPER_BLOCK_SIZE: usize = 1024;
 const WAL_BIN_MAX_FILE_SIZE: u64 = 1024 * 1024 * 1024;
 
 
-/// allocates memory for the edges on the respective file_manager
+/// allocates memory for the edges on the respective `file_manager`
 ///
 /// # Arguments
 /// * `disk_node` - which [`DiskNode`] to allocate for
 /// * `file_manager` - which file to be allocated in
-/// * `file_id` - the FileId for the file_manager (if its different then the function will have UB)
+/// * `file_id` - the `FileId` for the `file_manager` (if its different then the function will have UB)
 /// * `super_block` - [`SuperBlock`]
 /// * `tx` - the [`WalTransaction`] to save the changes
 /// 
 ///
-fn allocated_disk_node(disk_node: &mut DiskNode, file_manager: &mut FileManager, file_id: FileId, super_block: &mut SuperBlock, tx: &mut WalTransaction) -> Result<(), DbError>{
+fn allocated_disk_node(disk_node: &mut DiskNode, file_manager: &mut FileManager, file_id: FileId, super_block: &SuperBlock, tx: &mut WalTransaction) -> Result<(), DbError>{
 
     let (edge_offset, capacity) = match file_id{
         FileId::Structure => (&mut disk_node.list_edges_offset, disk_node.capacity),
         FileId::Reverse => (&mut disk_node.list_reverse_edges_offset, disk_node.reverse_capacity),
-        FileId::Node => {return Ok(());},
-        FileId::Data => {return Ok(());},
-        FileId::NodeId => {return Ok(());},
-        FileId::NodeValue => {return Ok(());},
+        FileId::Node | FileId::Data | FileId::NodeId | FileId::NodeValue => {return Ok(());},
     };
     *edge_offset = {
         let mut alloc = AllocatedStruct::new(file_manager, super_block, Some(tx), file_id);
-        alloc.allocate_structure(&DISK_NODE_INITIAL_CAPACITY)?
+        alloc.allocate_structure(DISK_NODE_INITIAL_CAPACITY)?
     };
 
     while *edge_offset + capacity > file_manager.file_len()?{
@@ -68,7 +67,7 @@ fn allocated_disk_node(disk_node: &mut DiskNode, file_manager: &mut FileManager,
 ///  * `file_id` - which file to check if it the [`DiskNode`] was allocated
 ///
 /// # Panics:
-/// If file_id is different to Reverse or Structure as these are the only files which contains
+/// If `file_id` is different to Reverse or Structure as these are the only files which contains
 /// edges
 fn check_node_allocated(disk_node: &DiskNode, file_id: FileId) -> Result<bool, DbError>{
     let edge_offset = match file_id{
@@ -93,10 +92,14 @@ fn check_node_allocated(disk_node: &DiskNode, file_id: FileId) -> Result<bool, D
 ///
 /// # Panics
 /// Panics if the underlying memory allocation fails.
-fn allocate_memory(file_manager: &mut FileManager, super_block: &mut SuperBlock, tx: Option<&mut WalTransaction>, file_id: FileId, size: u64) -> Result<u64, DbError>{
+fn allocate_memory(file_manager: &mut FileManager, super_block: &SuperBlock, tx: Option<&mut WalTransaction>, file_id: FileId, size: u64) -> Result<u64, DbError>{
     
         let mut alloc = AllocatedStruct::new(file_manager, super_block, tx, file_id);
-        alloc.allocate_structure(&size)
+        if file_id == FileId::Data{
+            alloc.change_min_size(6);
+            alloc.change_number_link_list(3);
+        }
+        alloc.allocate_structure(size)
 }
 
 /// Resizes a disk node by allocating a larger edge block and copying data.
@@ -109,7 +112,7 @@ fn allocate_memory(file_manager: &mut FileManager, super_block: &mut SuperBlock,
 ///
 /// # Panics
 /// Panics if memory cannot be allocated.
-fn resizing_disk_node(file_manager: &mut FileManager, super_block: &mut SuperBlock, disk_node: &mut DiskNode, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError>{
+fn resizing_disk_node(file_manager: &mut FileManager, super_block: &SuperBlock, disk_node: &mut DiskNode, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError>{
     disk_node.capacity *= 2;
     let free_offset = {
         allocate_memory(file_manager, super_block, tx.as_deref_mut(), FileId::Structure, disk_node.capacity)?
@@ -121,18 +124,24 @@ fn resizing_disk_node(file_manager: &mut FileManager, super_block: &mut SuperBlo
     let edge_offset= disk_node.list_edges_offset;
     let edge_offset_end = edge_offset + (disk_node.number_of_edges * size_of::<DiskEdge>() as u64);
 
+    let bytes = {
+        let mut buf = [0u8; size_of::<DiskNode>()];
+        file_manager.reading_bytes(edge_offset, edge_offset_end, |b: &[u8]| buf.copy_from_slice(b))?;
+        buf
+    };
     if let Some(t) = tx.as_deref_mut() {
-        let bytes = file_manager.reading_bytes(edge_offset, edge_offset_end, |b: &[u8]| b.to_vec())?;
         t.write_bytes(FileId::Structure, free_offset, &bytes);
     } else {
-        file_manager.copy_within(edge_offset, edge_offset_end, free_offset);
+        file_manager.writing_bytes_to_mmap(free_offset, free_offset + bytes.len() as u64, &bytes)?;
     }
     {
         let mut alloc = AllocatedStruct::new(file_manager, super_block, tx, FileId::Structure);
         let mut old_node = *disk_node;
         old_node.list_edges_offset = edge_offset;
         old_node.capacity /= 2;
-        alloc.deallocator(&old_node);
+
+        let deallocate = Deallocate::new(old_node.list_edges_offset, old_node.capacity);
+        alloc.deallocator(&deallocate)?;
     }
     disk_node.list_edges_offset = free_offset;
 
@@ -154,7 +163,7 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
     disk_node.reverse_capacity *= 2;
     let free_offset = {
         let mut alloc = AllocatedStruct::new(file_manager, super_block, tx.as_deref_mut(), FileId::Reverse);
-        alloc.allocate_structure(&disk_node.reverse_capacity)?
+        alloc.allocate_structure(disk_node.reverse_capacity)?
     };
 
     while free_offset + disk_node.reverse_capacity > file_manager.file_len()? {
@@ -162,11 +171,16 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
         file_manager.increase_file_size()?;    }
 
     let src_end = old_offset + (disk_node.number_of_reverse_edges * size_of::<u64>() as u64);
+    let bytes = {
+        let mut buf = [0u8; size_of::<u64>()];
+        file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| buf.copy_from_slice(b))?;
+        buf
+    };
+
     if let Some(t) = tx.as_deref_mut() {
-        let bytes = file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| b.to_vec())?;
         t.write_bytes(FileId::Reverse, free_offset, &bytes);
     } else {
-        file_manager.copy_within(old_offset, src_end, free_offset);
+        file_manager.writing_bytes_to_mmap(free_offset, free_offset + bytes.len() as u64, &bytes)?;
     }
 
     {
@@ -174,7 +188,9 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
         let mut old_node = *disk_node;
         old_node.list_reverse_edges_offset = old_offset;
         old_node.reverse_capacity /= 2;
-        alloc.deallocator(&old_node);
+
+        let deallocate = Deallocate::new(old_node.list_reverse_edges_offset, old_node.reverse_capacity);
+        alloc.deallocator(&deallocate)?;
     }
     disk_node.list_reverse_edges_offset = free_offset;
     Ok(())
@@ -192,8 +208,6 @@ where
     pub(crate) file_manager_weight_data: FileManager,
     pub(crate) wal_manager: WalManager,
     pub(crate) hashed_nodes: DiskDictionary<K>,
-    node_count: u64,
-    edge_count: u64,
     is_poisoned: AtomicBool,
     _marker: PhantomData<W>,
 }
@@ -237,7 +251,7 @@ where
     /// # Panics
     /// Panics if the directory cannot be created, any backing file cannot
     /// be opened, WAL replay fails, or the WAL background thread cannot start.
-    pub fn new<P: AsRef<Path>>(directory: P) -> DiskStorage<K, W>
+    pub fn new<P: AsRef<Path>>(directory: P) -> Self
     {
         let dir = directory.as_ref();
 
@@ -276,24 +290,19 @@ where
 
         if node_file_created{
             let initial_super_block = SuperBlock::new();
-            let bytes_superblock: &[u8] = bytemuck::bytes_of(&initial_super_block);
-            file_node.writing_bytes_to_mmap(0, SUPER_BLOCK_SIZE as u64, bytes_superblock);
+            let bytes_superblock: &[u8] = &initial_super_block.convert_to_bytes();
+            file_node.writing_bytes_to_mmap(0, SUPER_BLOCK_SIZE as u64, bytes_superblock)
+                .expect("Couldnt write SuperBlock in FileNode!");
         }
 
-
-        let super_block: SuperBlock = file_node.reading_bytes(0, 1024, |b: &[u8]| *bytemuck::from_bytes(b)).expect("Failed to read the SuperBlock");
-
-        let node_count = super_block.node_count;
-        let edge_count = super_block.edge_count;
+        
         let dictionary = DiskDictionary::new::<K, &Path>(dir, &wal_manager);
 
-        DiskStorage {
+        Self {
             file_manager_node: file_node,
             file_manager_edge_structure: file_structure,
             file_manager_reverse_edge: file_reverse,
             file_manager_weight_data: file_data,
-            node_count,
-            edge_count,
             wal_manager,
             is_poisoned: AtomicBool::new(false),
             hashed_nodes: dictionary,
@@ -308,7 +317,7 @@ where
     /// flushes all four memory-mapped data files so the operations in the now
     /// `old_wal.bin` are persisted. On the *next* rotation the background thread
     /// deletes `old_wal.bin` — by that point this flush is guaranteed complete.
-    fn commit_and_flush(&mut self, tx: &WalTransaction) -> Result<(), DbError> {
+    fn commit_and_flush(&self, tx: &WalTransaction) -> Result<(), DbError> {
         let rotated = self.wal_manager.commit(tx).map_err(DbError::Io)?;
         if rotated {
             self.file_manager_node.flush()?;
@@ -340,13 +349,15 @@ where
     /// While this function does not explicitly panic, accessing the returned data 
     /// may cause a hardware exception (SIGBUS) if the underlying file is 
     /// truncated or deleted by another process.
-    pub fn write_superblock(&mut self, superblock: &SuperBlock, tx: Option<&mut WalTransaction>) {
-        let bytes = bytemuck::bytes_of(superblock);
+    pub fn write_superblock(&mut self, super_block: &SuperBlock, tx: Option<&mut WalTransaction>) -> Result<(), DbError> {
+        let bytes = &super_block.convert_to_bytes();
         if let Some(t) = tx {
             t.write_bytes(FileId::Node, 0, bytes);
         } else {
-            self.file_manager_node.writing_bytes_to_mmap(0, SUPER_BLOCK_SIZE as u64, bytes);
+            self.file_manager_node.writing_bytes_to_mmap(0, SUPER_BLOCK_SIZE as u64, bytes)?;
         }
+
+        Ok(())
     }
 
     /// Retrieves the superblock from the memory map.
@@ -357,11 +368,14 @@ where
     /// # Panics
     /// Panics if reading from the memory map fails.
     pub fn get_super_block(&self) -> Result<SuperBlock, DbError>{
-        let super_block: SuperBlock = self.file_manager_node.reading_bytes(0, SUPER_BLOCK_SIZE as u64, |b: &[u8]| *bytemuck::from_bytes(b)).map_err(|e|{
-            self.poison();
-            e
+        let super_block_raw: SuperBlockRaw = self.file_manager_node.
+            reading_bytes(0,
+                SUPER_BLOCK_SIZE as u64,
+                |b: &[u8]| *bytemuck::from_bytes(b)).
+            inspect_err(|_|{
+                self.poison();
         })?;
-        Ok(super_block)
+        Ok(SuperBlock::from_raw(super_block_raw))
     }
 
     /// Calculates the absolute byte offset of a [`DiskNode`] within the node storage file.
@@ -407,7 +421,7 @@ where
         if let Some(t) = tx {
             t.write_bytes(FileId::Node, offset, bytes);
         } else {
-            self.file_manager_node.writing_bytes_to_mmap(offset, offset + bytes.len() as u64, bytes);
+            self.file_manager_node.writing_bytes_to_mmap(offset, offset + bytes.len() as u64, bytes)?;
         }
         Ok(())
     }
@@ -426,9 +440,12 @@ where
     pub fn get_disk_node(&self, source: &u64) -> Result<DiskNode, DbError>{
         let offset = self.calculate_node_offset(source);
 
-        let disk_node: DiskNode = self.file_manager_node.reading_bytes(offset, offset + std::mem::size_of::<DiskNode>() as u64, |b: &[u8]| *bytemuck::from_bytes(b)).map_err(|e|{
+        let disk_node: DiskNode = self.file_manager_node.
+            reading_bytes(offset,
+                offset + std::mem::size_of::<DiskNode>() as u64,
+                |b: &[u8]| *bytemuck::from_bytes(b)).
+            inspect_err(|_|{
             self.poison();
-            e
         })?;
 
         Ok(disk_node)
@@ -478,7 +495,7 @@ where
         if let Some(ref mut t) = tx {
             t.write_bytes(FileId::Structure, edge_offset, disk_edge_bytes);
         } else {
-            self.file_manager_edge_structure.writing_bytes_to_mmap(edge_offset, edge_offset + size_of::<DiskEdge>() as u64, disk_edge_bytes);
+            self.file_manager_edge_structure.writing_bytes_to_mmap(edge_offset, edge_offset + size_of::<DiskEdge>() as u64, disk_edge_bytes)?;
         }
 
         disk_node.number_of_edges+=1;
@@ -508,7 +525,7 @@ where
         if let Some(ref mut t) = tx{
             t.write_bytes(FileId::Reverse, edge_offset, &bytes);
         } else{
-            self.file_manager_reverse_edge.writing_bytes_to_mmap(edge_offset, edge_offset + size_of::<u64>() as u64, &bytes);
+            self.file_manager_reverse_edge.writing_bytes_to_mmap(edge_offset, edge_offset + size_of::<u64>() as u64, &bytes)?;
         }
 
         disk_node.number_of_reverse_edges+=1;
@@ -531,19 +548,24 @@ where
     ///
     /// # Panics
     /// Panics if the write region exceeds the data memory map bounds.
-    pub fn write_weight(&mut self, weight_data_bytes: &[u8], weight_offset: &u64, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError>{
+    pub fn write_weight(&mut self, weight_data_bytes: &[u8], super_block: &SuperBlock,mut tx: Option<&mut WalTransaction>) -> Result<u64, DbError>{
+        // #TODO find the weight size necessary for the bytes
 
-        while *weight_offset + weight_data_bytes.len() as u64 > self.file_manager_weight_data.file_len()?{
-            if let Some(ref mut t) = tx { t.increase_file_size(FileId::Data, self.file_manager_weight_data.check_next_size(self.file_manager_weight_data.file_len()?)?); }            self.file_manager_weight_data.increase_file_size()?;
+        let weight_size = (weight_data_bytes.len() as u64).max(64).next_power_of_two();
+        let weight_offset = { allocate_memory(&mut self.file_manager_weight_data, super_block, tx.as_deref_mut(), FileId::Data, weight_size)}?;
+
+        while weight_offset + weight_data_bytes.len() as u64 > self.file_manager_weight_data.file_len()?{
+            if let Some(ref mut t) = tx { t.increase_file_size(FileId::Data, self.file_manager_weight_data.check_next_size(self.file_manager_weight_data.file_len()?)?); }
+            self.file_manager_weight_data.increase_file_size()?;
         }
 
         if let Some(t) = tx {
-            t.write_bytes(FileId::Data, *weight_offset, weight_data_bytes);
+            t.write_bytes(FileId::Data, weight_offset, weight_data_bytes);
         } else {
-            self.file_manager_weight_data.writing_bytes_to_mmap(*weight_offset, *weight_offset + weight_data_bytes.len() as u64, weight_data_bytes);
+            self.file_manager_weight_data.writing_bytes_to_mmap(weight_offset, weight_offset + weight_data_bytes.len() as u64, weight_data_bytes)?;
         }
 
-        Ok(())
+        Ok(weight_offset)
     }
     /// Persists the [`SuperBlock`] to the beginning of the node memory map.
     ///
@@ -567,56 +589,62 @@ where
     /// # Panics
     /// Panics if the edge region exceeds the structure memory map bounds.
     pub fn remove_edges_from_node(&mut self, disk_node: &mut DiskNode, mut tx: Option<&mut WalTransaction>)-> Result<(), DbError>{
-        let mut super_block = self.get_super_block()?;
-        let mut node_changed = false;
-
-        if disk_node.number_of_edges > 0 {
+        let super_block = self.get_super_block()?;
+        let node_changed = if disk_node.number_of_edges > 0 {
             let start = disk_node.get_edge_offset();
             let end = start + (disk_node.number_of_edges * size_of::<DiskEdge>() as u64);
 
             if let Some(ref mut t) = tx {
                 t.zero_mmap(FileId::Structure, start, end);
             } else {
-                self.file_manager_edge_structure.zeroing_mmap(start, end);
+                self.file_manager_edge_structure.zeroing_mmap(start, end)?;
             }
 
-            super_block.edge_count -= disk_node.number_of_edges;
-            self.edge_count -= disk_node.number_of_edges;
-            
+            super_block.sub_edge_counter(disk_node.number_of_edges);
             {
-                let mut alloc = AllocatedStruct::new(&mut self.file_manager_edge_structure, &mut super_block, tx.as_deref_mut(), FileId::Structure);
-                alloc.deallocator(disk_node);
+                let mut alloc = AllocatedStruct::new(&mut self.file_manager_edge_structure,
+                    &super_block,
+                    tx.as_deref_mut(),
+                    FileId::Structure);
+
+                let deallocate = Deallocate::new(disk_node.list_edges_offset, disk_node.capacity);
+                alloc.deallocator(&deallocate)?;
             }
 
             disk_node.number_of_edges = 0;
             disk_node.list_edges_offset = u64::MAX;
             disk_node.capacity = DISK_NODE_INITIAL_CAPACITY;
-            node_changed = true;
-        }
+            true
+        } else { false };
+         
 
-        if disk_node.number_of_reverse_edges > 0 {
+        let node_changed = if disk_node.number_of_reverse_edges > 0 {
             let start = disk_node.list_reverse_edges_offset;
             let end = start + (disk_node.number_of_reverse_edges * size_of::<u64>() as u64);
 
             if let Some(ref mut t) = tx {
                 t.zero_mmap(FileId::Reverse, start, end);
             } else {
-                self.file_manager_reverse_edge.zeroing_mmap(start, end);
+                self.file_manager_reverse_edge.zeroing_mmap(start, end)?;
             }
 
             {
-                let mut alloc = AllocatedStruct::new(&mut self.file_manager_reverse_edge, &mut super_block, tx.as_deref_mut(), FileId::Reverse);
-                alloc.deallocator(disk_node);
+                let mut alloc = AllocatedStruct::new(&mut self.file_manager_reverse_edge,
+                    &super_block,
+                    tx.as_deref_mut(),
+                    FileId::Reverse);
+                    let deallocate = Deallocate::new(disk_node.list_reverse_edges_offset, disk_node.reverse_capacity);
+                alloc.deallocator(&deallocate)?;
             }
 
             disk_node.number_of_reverse_edges = 0;
             disk_node.list_reverse_edges_offset = u64::MAX;
             disk_node.reverse_capacity = DISK_NODE_INITIAL_CAPACITY;
-            node_changed = true;
-        }
+            true
+        } else { node_changed };
 
         if node_changed {
-            self.write_superblock(&super_block, tx.as_deref_mut());
+            self.write_superblock(&super_block, tx.as_deref_mut())?;
             self.write_disk_node(disk_node, tx)?;
         }
         
@@ -654,20 +682,25 @@ where
             let src_end = src_start + size_of::<DiskEdge>() as u64;
             let dest_start = edge_offset_removed;
 
+            let bytes = {
+                let mut buf = [0u8; size_of::<DiskEdge>()];
+                self.file_manager_edge_structure.
+                    reading_bytes(src_start, src_end, |b: &[u8]| buf.copy_from_slice(b)).
+                    inspect_err( |_| {
+                        self.poison();
+                    })?;
+                buf
+            };
             if let Some(ref mut t) = tx {
-                let bytes = self.file_manager_edge_structure.reading_bytes(src_start, src_end, |b: &[u8]| b.to_vec()).map_err( |e| {
-                    self.poison();
-                    e
-                })?;
                 t.write_bytes(FileId::Structure, dest_start, &bytes);
             } else {
-                self.file_manager_edge_structure.copy_within(src_start, src_end, dest_start);
+                    self.file_manager_edge_structure.writing_bytes_to_mmap(dest_start, dest_start + bytes.len() as u64, &bytes)?;
             }
         }
 
+
         disk_node.number_of_edges -= 1;
-        super_block.edge_count -=1;
-        self.edge_count -= 1;
+        super_block.decrement_edge_counter();
         self.write_disk_node(disk_node, tx)?;
         Ok(())
     }
@@ -680,17 +713,17 @@ where
     /// # Errors
     /// None.
     ///
-    pub fn next_node_id(&self, superblock: &mut SuperBlock) -> Result<u64, DbError> {
-        let node_id = superblock.next_free_node();
+    pub fn next_node_id(&self, super_block: &SuperBlock) -> Result<u64, DbError> {
+        let node_id = super_block.next_free_node();
 
         if node_id == u64::MAX {
-            superblock.node_count += 1;
-            return Ok(superblock.node_count - 1);
+            super_block.increment_node_counter();
+            return Ok(super_block.get_node_count() - 1);
         }
 
         let disk_node = self.get_disk_node(&node_id)?;
         let next_id = disk_node.get_edge_offset(); // We store the ID directly
-        superblock.change_header(&next_id);
+        super_block.change_header(next_id);
 
         Ok(node_id)
     }
@@ -705,10 +738,10 @@ where
     ///
     /// # Panics
     /// Panics if a write, zero, or copy within operation goes out of bounds.
-    pub fn apply_wal_transaction(&mut self, tx: &WalTransaction) {
-        for record in &tx.records {
+    pub fn apply_wal_transaction(&mut self, tx: &WalTransaction) -> Result<(), DbError>{
+        for record in &tx.records{
             match record {
-                WalRecord::Write { file_id, offset, bytes } => {
+                WalRecord::Write { file_id, offset, start_bytes, len_bytes} => {
                     let fm = match file_id {
                         FileId::Node => &mut self.file_manager_node,
                         FileId::Structure => &mut self.file_manager_edge_structure,
@@ -716,7 +749,10 @@ where
                         FileId::Data => &mut self.file_manager_weight_data,
                         _ => continue,
                     };
-                    fm.writing_bytes_to_mmap(*offset, *offset + bytes.len() as u64, bytes);
+                    let arena_start = *start_bytes as usize;
+                    let arena_end = arena_start + *len_bytes as usize;
+                    let bytes = &tx.arena_buf.get(arena_start .. arena_end).expect("It should be impossible");
+                    fm.writing_bytes_to_mmap(*offset, *offset + bytes.len() as u64, bytes)?;
                 }
                 WalRecord::Zero { file_id, offset, end } => {
                     let fm = match file_id {
@@ -726,22 +762,14 @@ where
                         FileId::Data => &mut self.file_manager_weight_data,
                         _ => continue,
                     };
-                    fm.zeroing_mmap(*offset, *end);
+                    fm.zeroing_mmap(*offset, *end)?;
                 }
-                WalRecord::CopyWithin { file_id, src_start, src_end, dest_start } => {
-                    let fm = match file_id {
-                        FileId::Node => &mut self.file_manager_node,
-                        FileId::Structure => &mut self.file_manager_edge_structure,
-                        FileId::Reverse => &mut self.file_manager_reverse_edge,
-                        FileId::Data => &mut self.file_manager_weight_data,
-                        _ => continue,
-                    };
-                    fm.copy_within(*src_start, *src_end, *dest_start);
-                }
-                WalRecord::IncreaseFileSize { file_id: _, size: _} => {                    // Already applied directly to satisfy length checks during buffer phase.
+                WalRecord::IncreaseFileSize { file_id: _, size: _} => {                    
+                    // Already applied directly to satisfy length checks during buffer phase.
                 }
             }
         }
+        Ok(())
     }
 
     pub fn swap_remove_disk_reverse_edge(&mut self, disk_node: &mut DiskNode, edge_number: &u64, mut tx: Option<&mut WalTransaction>) -> Result<(), DbError> {
@@ -756,14 +784,21 @@ where
             let last_start = disk_node.list_reverse_edges_offset + last_index * std::mem::size_of::<u64>() as u64;
             let last_end = last_start + std::mem::size_of::<u64>() as u64;
             
-            if let Some(ref mut t) = tx {
-                let bytes = self.file_manager_reverse_edge.reading_bytes(last_start, last_end, |b: &[u8]| b.to_vec()).map_err(|e| {
+
+            let bytes = {
+                let mut buf = [0u8; size_of::<u64>()];
+                self.file_manager_reverse_edge.
+                reading_bytes(last_start, last_end, |b: &[u8]| buf.copy_from_slice(b)).
+                inspect_err(|_| {
                     self.poison();
-                    e
                 })?;
+                buf
+            };
+
+            if let Some(ref mut t) = tx {
                 t.write_bytes(FileId::Reverse, start, &bytes);
             } else {
-                self.file_manager_reverse_edge.copy_within(last_start, last_end, start);
+                self.file_manager_reverse_edge.writing_bytes_to_mmap(start, start + bytes.len() as u64, &bytes)?;
             }
         }
 
@@ -794,14 +829,13 @@ where
     fn add_node(&mut self) -> Result<u64, GraphError> {
         self.check_poisoned()?;
         let mut tx = WalTransaction::new();
-        let mut superblock: SuperBlock = self.get_super_block().map_err(|e| {
+        let superblock: SuperBlock = self.get_super_block().map_err(|e| {
             GraphError::Db(e)
         })?;
 
-        let new_node_id = self.next_node_id(&mut superblock).map_err(|e|{
+        let new_node_id = self.next_node_id(&superblock).map_err(|e|{
             GraphError::Db(e)
         })?;
-        self.node_count = superblock.node_count;
         let disk_node: DiskNode = DiskNode::new(new_node_id, u64::MAX, u64::MAX);
         
         self.write_disk_node(&disk_node, Some(&mut tx))
@@ -809,11 +843,11 @@ where
                 self.poison();
                 GraphError::Db(e)
             })?;
-        self.write_superblock(&superblock, Some(&mut tx));
+        self.write_superblock(&superblock, Some(&mut tx))?;
 
         // Commit to WAL and then flush to actual mmap
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
 
         Ok(new_node_id)
     }
@@ -832,28 +866,27 @@ where
     fn bulk_add_node(&mut self, number_of_nodes: &u64) -> Result<Vec<u64>, GraphError> {
         self.check_poisoned()?;
         let mut tx = WalTransaction::new();
-        let mut super_block: SuperBlock = self.get_super_block().map_err(|e| {
+        let super_block: SuperBlock = self.get_super_block().map_err(|e| {
             GraphError::Db(e)
         })?;
 
         let mut new_ids: Vec<u64> = Vec::with_capacity(*number_of_nodes as usize);
-        for i in 0..*number_of_nodes{
-            let id = self.next_node_id(&mut super_block).map_err(|e| {
+        for _ in 0..*number_of_nodes{
+            let id = self.next_node_id(&super_block).map_err(|e| {
                 GraphError::Db(e)
             })?;
-            self.node_count = super_block.node_count;
             new_ids.push(id);
-            let disk_node: DiskNode = DiskNode::new(new_ids[i as usize], u64::MAX, u64::MAX);
+            let disk_node: DiskNode = DiskNode::new(*new_ids.last().expect("It should be impossible"), u64::MAX, u64::MAX);
             self.write_disk_node(&disk_node, Some(&mut tx)).map_err(|e| {
                 self.poison();
                 GraphError::Db(e)
             })?;
         }
 
-        self.write_superblock(&super_block, Some(&mut tx));
+        self.write_superblock(&super_block, Some(&mut tx))?;
 
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(new_ids)
     }
 
@@ -874,37 +907,40 @@ where
         let mut disk_node = self.get_disk_node(node).map_err(|e| {
             GraphError::Db(e)
         })?;
-        let mut superblock = self.get_super_block().map_err(|e| {
+        let mut super_block = self.get_super_block().map_err(|e| {
             GraphError::Db(e)
         })?;
 
         if check_node_allocated(&disk_node, FileId::Structure).map_err(|e| { self.poison(); GraphError::from(e) })? {
-                allocated_disk_node(&mut disk_node, &mut self.file_manager_edge_structure, FileId::Structure, &mut superblock, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;            }
+                allocated_disk_node(&mut disk_node,
+                    &mut self.file_manager_edge_structure,
+                    FileId::Structure,
+                    &super_block,
+                    &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;            
+        }
 
         let weight_data_bytes: &[u8] = &edge.weight.as_disk_bytes();
 
-        let data_offset = superblock.get_free_block_data();
-        let disk_edge: DiskEdge = DiskEdge::new(data_offset, weight_data_bytes.len() as u64 , edge.get_target());
+        let weight_offset = self.write_weight(weight_data_bytes, &super_block, Some(&mut tx)).map_err(|e| {
+            self.poison();
+            GraphError::Db(e)
+        })?;
 
-        self.write_disk_edge(&mut disk_node, &disk_edge, &mut superblock, Some(&mut tx)).map_err(|e| {
+        let disk_edge: DiskEdge = DiskEdge::new(weight_offset, weight_data_bytes.len() as u64 , edge.get_target());
+
+        self.write_disk_edge(&mut disk_node, &disk_edge, &mut super_block, Some(&mut tx)).map_err(|e| {
             self.poison();
             GraphError::Db(e)
         })?;
         
 
-        self.write_weight(weight_data_bytes, &data_offset, Some(&mut tx)).map_err(|e| {
-            self.poison();
-            GraphError::Db(e)
-        })?;
 
-        superblock.next_data_free_block += weight_data_bytes.len() as u64;
-        superblock.edge_count += 1;
-        self.edge_count += 1;
+        super_block.increment_edge_counter();
         
-        self.write_superblock(&superblock, Some(&mut tx));
+        self.write_superblock(&super_block, Some(&mut tx))?;
 
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -933,26 +969,29 @@ where
                 .or_insert(self.get_disk_node(node)?);
 
             if check_node_allocated(&disk_node, FileId::Structure).map_err(|e| { self.poison(); GraphError::from(e) })? {
-                allocated_disk_node(&mut disk_node, &mut self.file_manager_edge_structure, FileId::Structure, &mut super_block, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;            }
+                allocated_disk_node(&mut disk_node,
+                    &mut self.file_manager_edge_structure,
+                    FileId::Structure,
+                    &super_block,
+                    &mut tx).
+                    map_err(|e| { self.poison(); GraphError::from(e) })?;            
+            }
 
             let weight_data_bytes: &[u8] = &edge.weight.as_disk_bytes();
 
-            let data_offset = super_block.get_free_block_data();
-            let disk_edge: DiskEdge = DiskEdge::new(data_offset, weight_data_bytes.len() as u64, edge.get_target());
+            let weight_offset = self.write_weight(weight_data_bytes, &super_block, Some(&mut tx)).map_err(|e| {
+                self.poison();
+                GraphError::Db(e)
+            })?;
+            let disk_edge: DiskEdge = DiskEdge::new(weight_offset, weight_data_bytes.len() as u64, edge.get_target());
 
             self.write_disk_edge(&mut disk_node, &disk_edge, &mut super_block, Some(&mut tx)).map_err(|e| {
                 self.poison();
                 GraphError::Db(e)
             })?;
             
-            self.write_weight(weight_data_bytes, &data_offset, Some(&mut tx)).map_err(|e| {
-                self.poison();
-                GraphError::Db(e)
-            })?;
 
-            super_block.next_data_free_block += weight_data_bytes.len() as u64;
-            super_block.edge_count += 1;
-            self.edge_count += 1;
+            super_block.increment_edge_counter();
             
             // Update the cached disk node so subsequent edges use the correct edge count!
             seen_disk_node.insert(*node, disk_node);
@@ -960,9 +999,10 @@ where
         }
 
         if !tx.records.is_empty() {
-            self.write_superblock(&super_block, Some(&mut tx));
+            self.write_superblock(&super_block, Some(&mut tx))?;
 
-            self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;            self.apply_wal_transaction(&tx);
+            self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+            self.apply_wal_transaction(&tx)?;
         }
         Ok(())
     }
@@ -989,9 +1029,9 @@ where
     ///
     /// # Panics
     /// Panics if the node does not exist or read goes out of bounds.
-    fn get_edges<'a>(&'a self, node: &u64) -> Self::EdgeIter<'a> where W: 'a, K: 'a{
-        let disk_node: DiskNode = self.get_disk_node(node).unwrap();
-        DiskEdgeIterator::new(self, &disk_node.get_edge_offset(), &disk_node.get_number_of_edges())
+    fn get_edges<'a>(&'a self, node: &u64) -> Result<Self::EdgeIter<'a>, Self::Error> where W: 'a, K: 'a{
+        let disk_node: DiskNode = self.get_disk_node(node)?;
+        Ok(DiskEdgeIterator::new(self, &disk_node.get_edge_offset(), &disk_node.get_number_of_edges()))
     }
 
     /// Removes the first edge from `source` which the target and weight match
@@ -1010,7 +1050,7 @@ where
     /// Panics if `source` is out of bounds
     fn remove_edge(&mut self, source: &u64, edge: &Edge<W>) -> Result<Edge<W>, GraphError> {
         self.check_poisoned()?;
-        let edges = self.get_edges(source);
+        let edges = self.get_edges(source)?;
         let mut super_block: SuperBlock = self.get_super_block().map_err( |e| {
             self.poison();
             GraphError::Db(e)
@@ -1021,10 +1061,10 @@ where
             let mut tx = WalTransaction::new();
             self.swap_remove_disk_edge(&mut disk_node, &(idk as u64), &mut super_block, Some(&mut tx))
                 .map_err(|e| { self.poison(); GraphError::from(e) })?;
-            self.write_superblock(&super_block, Some(&mut tx));
+            self.write_superblock(&super_block, Some(&mut tx))?;
             self.commit_and_flush(&tx)
                 .map_err(|e| { self.poison(); GraphError::from(e) })?;
-            self.apply_wal_transaction(&tx);
+            self.apply_wal_transaction(&tx)?;
             return Ok(found_edge);
         }
         Err(GraphError::EdgeDoesntExist)
@@ -1044,14 +1084,16 @@ where
         let mut sorted_edges = edges.to_vec();
         sorted_edges.sort_unstable_by_key(|a| a.0);
         
-        let mut super_block: SuperBlock = self.get_super_block().map_err(|e| {
+        let super_block: SuperBlock = self.get_super_block().map_err(|e| {
             self.poison();
             GraphError::Db(e)
         })?;
         let mut tx = WalTransaction::new();
 
         for chunk in sorted_edges.chunk_by(|a, b| a.0 == b.0) {
-            let source = chunk[0].0;
+            let source = chunk.first()
+                .expect("Impossible to go out of bound!")
+                .0;
             let mut edges_to_remove: Vec<Edge<W>> = chunk.iter().map(|(_, e)| e.clone()).collect();
             
             let mut disk_node = self.get_disk_node(&source).map_err( |e| {
@@ -1089,7 +1131,7 @@ where
 
             if !indices_to_remove.is_empty() {
                 indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
-                for idx in indices_to_remove.iter() {
+                for idx in &indices_to_remove {
                     disk_edges.swap_remove(*idx);
                 }
 
@@ -1103,14 +1145,14 @@ where
                 tx.zero_mmap(FileId::Structure, zero_start, start_offset + total_bytes);
 
                 disk_node.number_of_edges -= removed_count;
-                super_block.edge_count -= removed_count;
+                super_block.sub_edge_counter(removed_count);
                 self.write_disk_node(&disk_node, Some(&mut tx)).map_err(|e| { self.poison(); GraphError::Db(e) })?;
             }
         }
         
-        self.write_superblock(&super_block, Some(&mut tx));
+        self.write_superblock(&super_block, Some(&mut tx))?;
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1124,17 +1166,18 @@ where
     ///
     /// # Panics
     /// Panics on file I/O or WAL commit failure.
-    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<Edge<W>, GraphError>
+    /// #TODO I need to make this function to remove all the edges that respect the func
+    fn remove_edge_by_property<F>(&mut self, source: &u64, edge: &Edge<W>, func: F) -> Result<(), GraphError>
         where
            F: Fn(&Edge<W>, &Edge<W>) -> bool {
         self.check_poisoned()?;
-        let edges = self.get_edges(source);
+        let edges = self.get_edges(source)?;
         let mut super_block: SuperBlock = self.get_super_block().map_err(|e| {
             self.poison();
             GraphError::Db(e)
         })?;
 
-        if let Some((idk, found_edge)) = edges.enumerate().find(|(_,e)| func(e, edge)){
+        if let Some((idk, _)) = edges.enumerate().find(|(_,e)| func(e, edge)){
             let mut disk_node: DiskNode = self.get_disk_node(source).map_err(|e| {
                 self.poison();
                 GraphError::Db(e)
@@ -1142,10 +1185,11 @@ where
             let mut tx = WalTransaction::new();
             self.swap_remove_disk_edge(&mut disk_node, &(idk as u64), &mut super_block, Some(&mut tx))
                 .map_err(|e| { self.poison(); GraphError::from(e) })?;
-            self.write_superblock(&super_block, Some(&mut tx));
+            self.write_superblock(&super_block, Some(&mut tx))?;
             self.commit_and_flush(&tx)
-                .map_err(|e| { self.poison(); GraphError::from(e) })?;            self.apply_wal_transaction(&tx);
-            return Ok(found_edge);
+                .map_err(|e| { self.poison(); GraphError::from(e) })?;
+            self.apply_wal_transaction(&tx)?;
+            return Ok(());
         }
         Err(GraphError::EdgeDoesntExist)
     }
@@ -1162,7 +1206,7 @@ where
             self.poison();
             GraphError::Db(e)
         })?;
-        let edges = self.get_edges(source);
+        let edges = self.get_edges(source)?;
 
         for edge in edges{
             if edge.get_target() == *target{
@@ -1179,7 +1223,7 @@ where
     /// None.
     ///
     fn node_count(&self) -> Result<usize, GraphError> {
-        Ok(self.node_count as usize)
+        Ok(self.get_super_block()?.get_node_count() as usize)
     }
 
     /// Returns the global count of edges.
@@ -1188,7 +1232,7 @@ where
     /// None.
     ///
     fn edge_count(&self) -> Result<usize, GraphError> {
-        Ok(self.edge_count as usize)
+        Ok(self.get_super_block()?.get_edge_count() as usize)
     }
 
     /// Increments the node counter manually.
@@ -1204,15 +1248,14 @@ where
     fn increment_node_counter(&mut self) -> Result<(), GraphError> {
         self.check_poisoned()?;
         let mut tx = WalTransaction::new();
-        let mut super_block = self.get_super_block().map_err(|e| {
+        let super_block = self.get_super_block().map_err(|e| {
             self.poison();
             GraphError::Db(e)
         })?;
         super_block.increment_node_counter();
-        self.node_count = super_block.node_count;
-        self.write_superblock(&super_block, Some(&mut tx));
+        self.write_superblock(&super_block, Some(&mut tx))?;
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1234,7 +1277,8 @@ where
             GraphError::Db(e)
         })?;
         self.remove_edges_from_node(&mut disk_node, Some(&mut tx)).map_err(|e| { self.poison();  GraphError::Db(e)})?;
-        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        self.apply_wal_transaction(&tx);
+        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1274,8 +1318,9 @@ where
                         self.poison();
                         GraphError::Db(e)
                     })?;
-                self.write_superblock(&super_block, Some(&mut tx));
-                self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;                self.apply_wal_transaction(&tx);
+                self.write_superblock(&super_block, Some(&mut tx))?;
+                self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+                self.apply_wal_transaction(&tx)?;
                 return Ok(());
             }
         }
@@ -1306,13 +1351,14 @@ where
 
         // First-time initialization: allocate a reverse edge block for this node
         if check_node_allocated(&disk_node, FileId::Reverse).map_err(|e| { self.poison(); GraphError::from(e) })? {
-            allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &mut superblock, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        }
+            allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &superblock, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        }
 
         // Check if adding this reverse edge would overflow the allocated capacity
         self.write_reverse_edge(&mut disk_node, origin, &mut superblock, Some(&mut tx)).map_err(|e| { self.poison(); GraphError::Db(e) })?;
-        self.write_superblock(&superblock, Some(&mut tx));
+        self.write_superblock(&superblock, Some(&mut tx))?;
         
-        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        self.apply_wal_transaction(&tx);
+        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1343,7 +1389,7 @@ where
                     GraphError::Db(e)
                 })?);
             if check_node_allocated(&disk_node, FileId::Reverse).map_err(|e| { self.poison(); GraphError::from(e) })? {
-                allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &mut super_block, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+                allocated_disk_node(&mut disk_node, &mut self.file_manager_reverse_edge, FileId::Reverse, &super_block, &mut tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
             }
 
             self.write_reverse_edge(&mut disk_node, source, &mut super_block, Some(&mut tx))
@@ -1353,10 +1399,11 @@ where
                 })?;            
             seen_disk_node.insert(*target, disk_node);
         };
-        self.write_superblock(&super_block, Some(&mut tx));
+        self.write_superblock(&super_block, Some(&mut tx))?;
 
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1403,7 +1450,8 @@ where
 
         disk_node.number_of_reverse_edges = 0;
         self.write_disk_node(&disk_node, Some(&mut tx)).map_err(|e| { self.poison(); GraphError::Db(e)})?;
-        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;        self.apply_wal_transaction(&tx);
+        self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1441,7 +1489,8 @@ where
                         self.poison();
                         GraphError::Db(e)
                     })?;
-                self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;                self.apply_wal_transaction(&tx);
+                self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
+                self.apply_wal_transaction(&tx)?;
                 return Ok(());
             }
         }
@@ -1458,7 +1507,9 @@ where
         let mut tx = WalTransaction::new();
 
         for chunk in sorted_edges.chunk_by(|a, b| a.0 == b.0) {
-            let source = chunk[0].0;
+            let source = chunk.first()
+                .expect("Impossible to go out of bound!")
+                .0;
             let mut origins_to_remove: Vec<u64> = chunk.iter().map(|&(_, o)| o).collect();
             
             let mut disk_node = self.get_disk_node(&source).map_err(|e| {
@@ -1490,7 +1541,7 @@ where
 
             if !indices_to_remove.is_empty() {
                 indices_to_remove.sort_unstable_by(|a, b| b.cmp(a));
-                for idx in indices_to_remove.iter() {
+                for idx in &indices_to_remove {
                     reverse_edges.swap_remove(*idx);
                 }
 
@@ -1509,7 +1560,7 @@ where
         }
 
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1527,24 +1578,23 @@ where
     fn free_node_id(&mut self, node_id: &u64) -> Result<(), GraphError> {
         self.check_poisoned()?;
         let mut tx = WalTransaction::new();
-        let mut superblock = self.get_super_block().map_err(|e| {
+        let super_block = self.get_super_block().map_err(|e| {
             self.poison();
             GraphError::Db(e)
         })?;
-        let head = superblock.next_free_node();
+        let head = super_block.next_free_node();
         
         let disk_node = DiskNode::new(u64::MAX, head, u64::MAX);
         let offset = self.calculate_node_offset(node_id);
         let bytes = disk_node.convert_to_bytes();
         tx.write_bytes(FileId::Node, offset, bytes);
 
-        superblock.change_header(node_id);
-        superblock.node_count -= 1;
-        self.node_count -= 1;
-        self.write_superblock(&superblock, Some(&mut tx));
+        super_block.change_header(*node_id);
+        super_block.decrement_node_counter();
+        self.write_superblock(&super_block, Some(&mut tx))?;
         
         self.commit_and_flush(&tx).map_err(|e| { self.poison(); GraphError::from(e) })?;
-        self.apply_wal_transaction(&tx);
+        self.apply_wal_transaction(&tx)?;
         Ok(())
     }
 
@@ -1563,14 +1613,16 @@ where
         Ok(self.hashed_nodes.get(key))
     }
 
-    fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, GraphError> {
+    fn hashed_nodes_remove(&mut self, key: &K) -> Result<Option<u64>, Self::Error> {
         self.hashed_nodes.remove(key).map_err(|e| {
             GraphError::Db(e)
         })
     }
 
-    fn reverse_hashing_get_node_data(&self, id: u64) -> Option<K> {
-        self.hashed_nodes.reverse_node_data(id)
+    fn reverse_hashing_get_node_data(&self, id: u64) -> Result<Option<K>, Self::Error> {
+        self.hashed_nodes.reverse_node_data(id).map_err(|e| {
+            GraphError::Db(e)
+        })
     }
 
     fn hashed_nodes_bulk_insert(&mut self, nodes: &[(K, u64)]) -> Result<(), GraphError> {
