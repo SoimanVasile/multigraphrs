@@ -476,7 +476,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
 
         // Place a 128-byte free block at offset 0, next = u64::MAX (end of list)
         write_free_block(&mut fm, 0, u64::MAX, 128);
-        sb.next_header_structure(&0, &0); // bucket 0 head -> offset 0
+        sb.next_header_structure(0, 0); // bucket 0 head -> offset 0
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -502,7 +502,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         // Two 128-byte free blocks: [0] -> [256] -> u64::MAX
         write_free_block(&mut fm, 256, u64::MAX, 128);
         write_free_block(&mut fm, 0, 256, 128);
-        sb.next_header_structure(&0, &0);
+        sb.next_header_structure(0, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -519,7 +519,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         // Fill offset 0..128 with non-zero data, then place a free block header there
         fm.writing_bytes_to_mmap(0, 128, &[0xFF; 128]).unwrap();
         write_free_block(&mut fm, 0, u64::MAX, 128);
-        sb.next_header_structure(&0, &0);
+        sb.next_header_structure(0, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -541,7 +541,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
 
         // Place a 256-byte free block at offset 0, in bucket 1
         write_free_block(&mut fm, 0, u64::MAX, 256);
-        sb.next_header_structure(&1, &0);
+        sb.next_header_structure(1, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -565,7 +565,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         // Place a 512-byte free block at offset 0, in bucket 2
         // Request 128 bytes → remainder = 384 = 256 + 128 (non-power-of-2)
         write_free_block(&mut fm, 0, u64::MAX, 512);
-        sb.next_header_structure(&2, &0);
+        sb.next_header_structure(2, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -590,7 +590,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
 
         // Bucket 0 is empty, bucket 1 has a 256-byte block
         write_free_block(&mut fm, 0, u64::MAX, 256);
-        sb.next_header_structure(&1, &0);
+        sb.next_header_structure(1, 0);
         // bucket 0 stays at u64::MAX (empty)
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
@@ -614,7 +614,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         let block_size: u64 = 16384; // 16KB, goes into bucket 6
         // Place a single block in bucket 6
         write_free_block(&mut fm, 0, u64::MAX, block_size);
-        sb.next_header_structure(&6, &0);
+        sb.next_header_structure(6, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -631,7 +631,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         let block_size: u64 = 16384; // 16KB
         let request_size: u64 = 8192; // 8KB
         write_free_block(&mut fm, 0, u64::MAX, block_size);
-        sb.next_header_structure(&6, &0);
+        sb.next_header_structure(6, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -653,7 +653,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         // Block at offset 16384: 32768 bytes (large enough)
         write_free_block(&mut fm, 16384, u64::MAX, 32768);
         write_free_block(&mut fm, 0, 16384, 8192);
-        sb.next_header_structure(&6, &0);
+        sb.next_header_structure(6, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -693,7 +693,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
 
         // Only bucket 6 has a block, but it's too small
         write_free_block(&mut fm, 0, u64::MAX, 8192);
-        sb.next_header_structure(&6, &0);
+        sb.next_header_structure(6, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
@@ -716,7 +716,7 @@ use crate::storage::disk_storage::file_manager::FileManager;
         write_free_block(&mut fm, 512, u64::MAX, 128);
         write_free_block(&mut fm, 256, 512, 128);
         write_free_block(&mut fm, 0, 256, 128);
-        sb.next_header_structure(&0, &0);
+        sb.next_header_structure(0, 0);
 
         let mut alloc = AllocatedStruct::new(&mut fm, &mut sb, None, FileId::Structure);
 
