@@ -14,9 +14,9 @@ fn test_remove_node_directed() {
     // A -> B
     // A -> C
     // C -> B
-    graph.add_edge("A".into(), "B".into()).unwrap();
-    graph.add_edge("A".into(), "C".into()).unwrap();
-    graph.add_edge("C".into(), "B".into()).unwrap();
+    graph.add_edge(&"A".to_string(), &"B".to_string()).unwrap();
+    graph.add_edge(&"A".to_string(), &"C".to_string()).unwrap();
+    graph.add_edge(&"C".to_string(), &"B".to_string()).unwrap();
 
     assert_eq!(graph.degree(&"A".into()).unwrap(), 2);
     assert_eq!(graph.degree(&"C".into()).unwrap(), 1);
@@ -42,7 +42,7 @@ fn test_remove_node_undirected() {
     graph.add_node("Y".into()).unwrap();
     
     // X <-> Y
-    graph.add_edge("X".into(), "Y".into()).unwrap();
+    graph.add_edge(&"X".to_string(), &"Y".to_string()).unwrap();
     
     assert_eq!(graph.degree(&"X".into()).unwrap(), 1);
     assert_eq!(graph.degree(&"Y".into()).unwrap(), 1);
@@ -61,7 +61,7 @@ fn test_remove_node_weighted() {
     graph.add_node("N1".into()).unwrap();
     graph.add_node("N2".into()).unwrap();
     
-    graph.add_edge("N1".into(), "N2".into(), 5.5).unwrap();
+    graph.add_edge(&"N1".to_string(), &"N2".to_string(), &5.5).unwrap();
     
     assert_eq!(graph.degree(&"N1".into()).unwrap(), 1);
     
@@ -76,7 +76,7 @@ fn test_remove_node_weighted_directed() {
     graph.add_node("Source".into()).unwrap();
     graph.add_node("Dest".into()).unwrap();
     
-    graph.add_edge("Source".into(), "Dest".into(), 10.0).unwrap();
+    graph.add_edge(&"Source".to_string(), &"Dest".to_string(), &10.0).unwrap();
     
     assert_eq!(graph.degree(&"Source".into()).unwrap(), 1);
     
