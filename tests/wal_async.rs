@@ -40,7 +40,7 @@ fn test_serialize_deserialize_roundtrip() {
     let mut tx = WalTransaction::new();
     tx.write_bytes(FileId::Node, 100, &[10, 20, 30]);
     tx.zero_mmap(FileId::Structure, 0, 64);
-    tx.copy_within(FileId::Reverse, 0, 32, 64);
+    tx.write_bytes(FileId::Reverse, 0, &[1, 2, 3, 4]);
     tx.increase_file_size(FileId::Data, 8192);
 
     let bytes = tx.serialize();

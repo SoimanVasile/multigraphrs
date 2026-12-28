@@ -125,7 +125,7 @@ fn resizing_disk_node(file_manager: &mut FileManager, super_block: &SuperBlock, 
     let edge_offset_end = edge_offset + (disk_node.number_of_edges * size_of::<DiskEdge>() as u64);
 
     let bytes = {
-        let mut buf = [0u8; size_of::<DiskNode>()];
+        let mut buf = vec![0].repeat((edge_offset_end - edge_offset) as usize);
         file_manager.reading_bytes(edge_offset, edge_offset_end, |b: &[u8]| buf.copy_from_slice(b))?;
         buf
     };
@@ -172,9 +172,7 @@ pub fn resizing_disk_node_reverse(file_manager: &mut FileManager, super_block: &
 
     let src_end = old_offset + (disk_node.number_of_reverse_edges * size_of::<u64>() as u64);
     let bytes = {
-        let mut buf = [0u8; size_of::<u64>()];
-        file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| buf.copy_from_slice(b))?;
-        buf
+        file_manager.reading_bytes(old_offset, src_end, |b: &[u8]| b.to_vec())?
     };
 
     if let Some(t) = tx.as_deref_mut() {

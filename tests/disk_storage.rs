@@ -83,12 +83,12 @@ fn test_get_edges() {
     let edge = Edge::new(1, &42);
     temp.storage.add_edge_to_node(&0, &edge).unwrap();
 
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), 1, "Iterator should yield 1 edge");
     assert_eq!(edges[0].get_target(), 1, "Target ID should match");
     assert_eq!(edges[0].get_weight(), 42, "Weight should match");
     
-    let empty_edges: Vec<_> = temp.storage.get_edges(&1).collect();
+    let empty_edges: Vec<_> = temp.storage.get_edges(&1).unwrap().collect();
     assert!(empty_edges.is_empty(), "Iterator should yield 0 edges for node with no outgoing edges");
 }
 
@@ -172,7 +172,7 @@ fn test_clear_node_edges() {
     temp.storage.clear_node_edges(&0).unwrap();
 
     assert_eq!(temp.storage.node_len(&0).unwrap(), 0, "Cleared node should have 0 edges");
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert!(edges.is_empty(), "Cleared node should yield 0 edges on iteration");
 }
 
@@ -356,7 +356,7 @@ fn test_forward_edge_reallocation() {
     );
 
     // Verify each edge is readable with correct weight.
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), total_targets as usize);
 
     for target in 1..=total_targets {
@@ -476,7 +476,7 @@ fn test_independent_forward_and_reverse_reallocation() {
     }
 
     // Verify forward edges on node 0.
-    let fwd_edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let fwd_edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(fwd_edges.len(), forward_count as usize);
     for target in 2..2 + forward_count {
         assert!(
@@ -505,7 +505,7 @@ fn test_empty_node_iteration() {
     let mut temp = TempDiskStorage::new("empty_node_iter");
     temp.storage.add_node().unwrap(); // node 0
 
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert!(edges.is_empty(), "Node with no edges should yield empty iterator");
     assert_eq!(temp.storage.node_len(&0).unwrap(), 0, "Node with no edges should have length 0");
 }
@@ -529,7 +529,7 @@ fn test_boundary_capacity_forward_edges() {
     assert_eq!(temp.storage.node_len(&0).unwrap(), 10);
 
     // Verify all 10 are readable
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), 10);
     for target in 1..=10u64 {
         assert!(
@@ -547,7 +547,7 @@ fn test_boundary_capacity_forward_edges() {
     assert_eq!(temp.storage.edge_count().unwrap(), 11);
 
     // All 11 should survive
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), 11);
     for target in 1..=11u64 {
         assert!(
@@ -601,7 +601,7 @@ fn test_many_nodes_with_no_edges() {
 
     for node in 0..100u64 {
         assert_eq!(temp.storage.node_len(&node).unwrap(), 0, "Node {} should have 0 edges", node);
-        let edges: Vec<_> = temp.storage.get_edges(&node).collect();
+        let edges: Vec<_> = temp.storage.get_edges(&node).unwrap().collect();
         assert!(edges.is_empty(), "Node {} should yield empty iterator", node);
     }
 }
@@ -615,7 +615,7 @@ fn test_single_node_self_edge() {
     temp.storage.add_edge_to_node(&0, &edge).unwrap();
 
     assert_eq!(temp.storage.node_len(&0).unwrap(), 1);
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].get_target(), 0);
     assert_eq!(edges[0].get_weight(), 99);
@@ -678,7 +678,7 @@ fn test_clear_then_readd_edges() {
     temp.storage.add_edge_to_node(&0, &edge3).unwrap();
     assert_eq!(temp.storage.node_len(&0).unwrap(), 1);
 
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].get_target(), 1);
     assert_eq!(edges[0].get_weight(), 999);
@@ -703,7 +703,7 @@ fn test_swap_remove_preserves_other_edges() {
     assert_eq!(temp.storage.node_len(&0).unwrap(), 4);
 
     // Verify remaining edges contain exactly {1, 2, 4, 5} by content
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     let mut targets: Vec<u64> = edges.iter().map(|e| e.get_target()).collect();
     targets.sort();
     assert_eq!(targets, vec![1, 2, 4, 5], "Remaining targets should be 1, 2, 4, 5");
@@ -718,7 +718,7 @@ fn test_swap_remove_preserves_other_edges() {
     temp.storage.remove_edge_by_target(&0, &1).unwrap();
     assert_eq!(temp.storage.node_len(&0).unwrap(), 3);
 
-    let edges: Vec<_> = temp.storage.get_edges(&0).collect();
+    let edges: Vec<_> = temp.storage.get_edges(&0).unwrap().collect();
     let mut targets: Vec<u64> = edges.iter().map(|e| e.get_target()).collect();
     targets.sort();
     assert_eq!(targets, vec![2, 4, 5], "Remaining targets should be 2, 4, 5");

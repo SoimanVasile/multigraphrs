@@ -209,6 +209,7 @@ where
     fn edges_of(&self, node: u64) -> Vec<(u64, W)> {
         self.storage
             .get_edges(&node)
+            .unwrap()
             .map(|e| (e.get_target(), e.get_weight()))
             .collect()
     }
@@ -678,7 +679,7 @@ fn bulk_add_can_drain_exact_fit_free_list() {
 }
 
 #[test]
-fn bulk_add_can_split_a_freed_block_inside_one_transaction() {
+fn bulk_add_can_split_a_freedq_block_inside_one_transaction() {
     // The first allocation splits the block and the remainder's free-list tag is
     // only buffered in the WAL transaction; the next allocations of the same
     // transaction must still see it.

@@ -14,12 +14,12 @@
 //! graph.add_node("Berlin".to_string()).unwrap();
 //! graph.add_node("Paris".to_string()).unwrap();
 //!
-//! let edge = graph.add_edge("Berlin".to_string(), "Paris".to_string()).unwrap();
+//! let edge = graph.add_edge(&"Berlin".to_string(), &"Paris".to_string()).unwrap();
 //! assert_eq!(edge.get_target(), &"Paris".to_string());
 //! assert_eq!(*edge.get_weight(), 1);
 //!
 //! // Multigraph: parallel edges between the same pair are allowed
-//! graph.add_edge("Berlin".to_string(), "Paris".to_string()).unwrap();
+//! graph.add_edge(&"Berlin".to_string(), &"Paris".to_string()).unwrap();
 //! assert_eq!(graph.degree(&"Berlin".to_string()), Ok(2));
 //! ```
 //!

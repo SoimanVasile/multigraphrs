@@ -12,7 +12,7 @@ fn test_ram_storage_edge_cases() {
     storage.add_edge_to_node(&node1, &edge).unwrap();
     
     // Testing get_edges_ref
-    let edges_ref = storage.get_edges_ref(node1);
+    let edges_ref = storage.get_edges_ref(node1).unwrap();
     assert_eq!(edges_ref.len(), 1);
 
     // Test reverse edges
@@ -28,7 +28,7 @@ fn test_ram_storage_edge_cases() {
 
     // Test clear node edges
     storage.clear_node_edges(&node1).unwrap();
-    assert_eq!(storage.get_edges(&node1).count(), 0);
+    assert_eq!(storage.get_edges(&node1).unwrap().count(), 0);
 
     // Free node id
     storage.free_node_id(&node2).unwrap();
